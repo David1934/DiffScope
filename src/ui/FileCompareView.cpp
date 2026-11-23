@@ -1,0 +1,1189 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "FileCompareView.h"
+
+#include "DiffPane.h"
+#include "OverviewBar.h"
+#include "Theme.h"
+#include "core/BackupManager.h"
+#include "core/PluginManager.h"
+#include "core/Settings.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPalette>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace qwm {
+
+namespace {
+
+// 导航到屏幕外的差异时，在差异块上方保留的上下文行数。
+constexpr int kDiffContextLines = 5;
+
+QStringList replaceRange(const QStringList& lines, int start, int count,
+                         const QStringList& replacement)
+{
+    QStringList out = lines;
+    const int s = qBound(0, start, out.size());
+    const int c = qBound(0, count, out.size() - s);
+    for (int i = 0; i < c; ++i)
+        out.removeAt(s);
+    for (int i = 0; i < replacement.size(); ++i)
+        out.insert(s + i, replacement.at(i));
+    return out;
+}
+
+} // namespace
+
+FileCompareView::FileCompareView(QWidget* parent)
+    : QWidget(parent)
+{
+    m_options = Settings::instance().diffOptions();
+    buildUi();
+    applyEditorOptions();
+}
+
+void FileCompareView::buildUi()
+{
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    m_filterEdit = new QLineEdit(this);
+    m_filterEdit->setClearButtonEnabled(true);
+    m_filterEdit->setPlaceholderText(
+        tr("Line filter (substring, or le: regular expression)"));
+    m_filterEdit->setToolTip(
+        tr("Hide lines that do not match. Prefix le: to use a regular expression."));
+    layout->addWidget(m_filterEdit);
+
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(0);
+
+    m_splitter = new QSplitter(Qt::Horizontal, this);
+    m_splitter->setChildrenCollapsible(false);
+
+    m_leftPane = new DiffPane(m_splitter);
+    m_rightPane = new DiffPane(m_splitter);
+    m_splitter->addWidget(m_leftPane);
+    m_splitter->addWidget(m_rightPane);
+    m_splitter->setStretchFactor(0, 1);
+    m_splitter->setStretchFactor(1, 1);
+
+    m_overview = new OverviewBar(this);
+    row->addWidget(m_splitter, 1);
+    row->addWidget(m_overview);
+    layout->addLayout(row, 1);
+
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        applyLineFilter();
+    });
+    connect(m_overview, &OverviewBar::lineClicked, this, [this](int line) {
+        const int blockIndex = blockIndexForDisplayLine(line);
+        if (blockIndex >= 0 && !m_blocks.at(blockIndex).equal)
+            navigateToBlock(blockIndex);
+    });
+
+    connect(m_leftPane->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int value) {
+                if (m_syncing)
+                    return;
+                m_syncing = true;
+                m_rightPane->verticalScrollBar()->setValue(value);
+                m_syncing = false;
+            });
+    connect(m_rightPane->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int value) {
+                if (m_syncing)
+                    return;
+                m_syncing = true;
+                m_leftPane->verticalScrollBar()->setValue(value);
+                m_syncing = false;
+            });
+
+    // 光标移动时更新“当前差异块”（光标不在差异块内则清除高亮）。
+    const auto followCursor = [this](DiffPane* pane) {
+        return [this, pane]() {
+            if (m_syncing)
+                return;
+            const int line = pane->textCursor().blockNumber();
+            const int index = blockIndexForDisplayLine(line);
+            const int target = (index >= 0 && !m_blocks.at(index).equal) ? index : -1;
+            if (target == m_currentDiffIndex)
+                return;
+            m_currentDiffIndex = target;
+            updateHighlightSelections();
+        };
+    };
+    connect(m_leftPane, &QPlainTextEdit::cursorPositionChanged, this,
+            followCursor(m_leftPane));
+    connect(m_rightPane, &QPlainTextEdit::cursorPositionChanged, this,
+            followCursor(m_rightPane));
+}
+
+void FileCompareView::applyEditorOptions()
+{
+    const EditorOptions options = Settings::instance().editorOptions();
+    m_leftPane->setEditorOptions(options);
+    m_rightPane->setEditorOptions(options);
+}
+
+bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPath,
+                                QString* error)
+{
+    const TextEncoding encoding = Settings::instance().fileEncoding();
+    TextDocument leftDoc;
+    if (!leftDoc.load(leftPath, error, encoding))
+        return false;
+    TextDocument rightDoc;
+    if (!rightDoc.load(rightPath, error, encoding))
+        return false;
+    if (leftDoc.isBinary() || rightDoc.isBinary()) {
+        if (error)
+            *error = tr("Open binary files with the \"Binary Comparison\" feature.");
+        return false;
+    }
+
+    m_leftDoc = leftDoc;
+    m_rightDoc = rightDoc;
+    m_leftLines = leftDoc.plainLines();
+    m_rightLines = rightDoc.plainLines();
+    m_leftIsFile = true;
+    m_rightIsFile = true;
+    m_leftModified = false;
+    m_rightModified = false;
+    m_currentDiffIndex = -1;
+
+    m_leftPane->setLanguageForFile(leftPath);
+    m_rightPane->setLanguageForFile(rightPath);
+    m_bookmarks.clear();
+    updatePanesFromModel(true);
+    refresh();
+    setupWatcher();
+    emit modifiedChanged(false);
+    return true;
+}
+
+bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
+                                     QString* error)
+{
+    TextDocument document;
+    if (!document.load(path, error, Settings::instance().fileEncoding()))
+        return false;
+    if (document.isBinary()) {
+        if (error)
+            *error = tr("Open binary files with the \"Binary Comparison\" feature.");
+        return false;
+    }
+
+    const QStringList lines = document.plainLines();
+    if (leftSide) {
+        m_leftDoc = document;
+        m_leftLines = lines;
+        m_leftIsFile = true;
+        m_leftModified = false;
+        m_leftPane->setLanguageForFile(path);
+
+        m_rightDoc = TextDocument();
+        m_rightLines.clear();
+        m_rightIsFile = false;
+        m_rightModified = false;
+        m_rightPane->setLanguageForFile(QString());
+    } else {
+        m_rightDoc = document;
+        m_rightLines = lines;
+        m_rightIsFile = true;
+        m_rightModified = false;
+        m_rightPane->setLanguageForFile(path);
+
+        m_leftDoc = TextDocument();
+        m_leftLines.clear();
+        m_leftIsFile = false;
+        m_leftModified = false;
+        m_leftPane->setLanguageForFile(QString());
+    }
+
+    m_currentDiffIndex = -1;
+    m_bookmarks.clear();
+    updatePanesFromModel(true);
+    refresh();
+    setupWatcher();
+    emit modifiedChanged(false);
+    return true;
+}
+
+bool FileCompareView::setTexts(const QString& leftText, const QString& rightText,
+                               const QString& leftName, const QString& rightName)
+{
+    m_leftDoc.loadFromText(leftText, leftName);
+    m_rightDoc.loadFromText(rightText, rightName);
+    m_leftLines = m_leftDoc.plainLines();
+    m_rightLines = m_rightDoc.plainLines();
+    m_leftIsFile = false;
+    m_rightIsFile = false;
+    m_leftModified = false;
+    m_rightModified = false;
+    m_currentDiffIndex = -1;
+
+    m_leftPane->setLanguageForFile(leftName);
+    m_rightPane->setLanguageForFile(rightName);
+    m_bookmarks.clear();
+    updatePanesFromModel(true);
+    refresh();
+    setupWatcher();
+    emit modifiedChanged(false);
+    return true;
+}
+
+QString FileCompareView::leftName() const
+{
+    const QString path = m_leftDoc.path();
+    return path.isEmpty() ? QStringLiteral("<untitled>") : m_leftDoc.displayName();
+}
+
+QString FileCompareView::rightName() const
+{
+    const QString path = m_rightDoc.path();
+    return path.isEmpty() ? QStringLiteral("<untitled>") : m_rightDoc.displayName();
+}
+
+void FileCompareView::setDiffOptions(const DiffEngine::Options& options)
+{
+    m_options = options;
+    refresh();
+}
+
+void FileCompareView::applyEditorOptionsFromSettings()
+{
+    applyEditorOptions();
+    updateHighlights();
+}
+
+void FileCompareView::updatePanesFromModel(bool resetText)
+{
+    const int leftScroll = m_leftPane->firstVisibleLine();
+    const int rightScroll = m_rightPane->firstVisibleLine();
+
+    updateHighlights(resetText);
+
+    m_syncing = true;
+    m_leftPane->scrollToLine(leftScroll);
+    m_rightPane->scrollToLine(rightScroll);
+    m_syncing = false;
+}
+
+QStringList FileCompareView::diffInputLines(bool leftSide) const
+{
+    const QStringList& lines = leftSide ? m_leftLines : m_rightLines;
+    const QString& path = leftSide ? m_leftDoc.path() : m_rightDoc.path();
+    QStringList result = PluginManager::instance().applyPlugins(lines, path);
+
+    // 替换过滤器：比较前对每行做正则替换（不影响编辑器内容）。
+    const QStringList filters = Settings::instance().replaceFilters();
+    if (!filters.isEmpty()) {
+        QVector<QRegularExpression> expressions;
+        expressions.reserve(filters.size());
+        for (const QString& pattern : filters) {
+            const QRegularExpression expression(pattern);
+            if (expression.isValid())
+                expressions.append(expression);
+        }
+        if (!expressions.isEmpty()) {
+            for (QString& line : result) {
+                for (const QRegularExpression& expression : expressions)
+                    line.replace(expression, QString());
+            }
+        }
+    }
+    return result;
+}
+
+void FileCompareView::refresh()
+{
+    m_currentDiffIndex = -1;
+    updateHighlights();
+
+    const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
+    m_overview->setBlocks(m_displayBlocks, totalLines);
+    applyLineFilter();
+    updateBookmarks();
+
+    const int count = DiffEngine::diffBlockCount(m_blocks);
+    if (count == 0) {
+        emit statusMessage(tr("%1 ↔ %2: file contents are identical")
+                               .arg(leftName(), rightName()));
+    } else {
+        emit statusMessage(tr("%1 ↔ %2: %3 differences")
+                               .arg(leftName(), rightName())
+                               .arg(count));
+        if (Settings::instance().firstDiffOnOpen())
+            goToFirstDiff();
+    }
+}
+
+void FileCompareView::rebuildDisplayModel()
+{
+    m_leftDisplayLines.clear();
+    m_rightDisplayLines.clear();
+    m_leftDisplayNumbers.clear();
+    m_rightDisplayNumbers.clear();
+    m_blockDisplayStart.clear();
+    m_displayBlocks.clear();
+
+    int row = 0;
+    m_blockDisplayStart.reserve(m_blocks.size());
+    m_displayBlocks.reserve(m_blocks.size());
+
+    for (const DiffBlock& block : m_blocks) {
+        const int rows = qMax(block.leftCount, block.rightCount);
+        m_blockDisplayStart.append(row);
+
+        for (int i = 0; i < rows; ++i) {
+            if (i < block.leftCount) {
+                const int real = block.leftStart + i;
+                m_leftDisplayLines.append(real >= 0 && real < m_leftLines.size()
+                                              ? m_leftLines.at(real)
+                                              : QString());
+                m_leftDisplayNumbers.append(real);
+            } else {
+                m_leftDisplayLines.append(QString());
+                m_leftDisplayNumbers.append(-1);
+            }
+            if (i < block.rightCount) {
+                const int real = block.rightStart + i;
+                m_rightDisplayLines.append(real >= 0 && real < m_rightLines.size()
+                                               ? m_rightLines.at(real)
+                                               : QString());
+                m_rightDisplayNumbers.append(real);
+            } else {
+                m_rightDisplayLines.append(QString());
+                m_rightDisplayNumbers.append(-1);
+            }
+        }
+
+        // 概览条使用显示坐标；非等块保持原始左/右行数以便区分单侧差异。
+        DiffBlock display = block;
+        display.leftStart = row;
+        display.rightStart = row;
+        m_displayBlocks.append(display);
+        row += rows;
+    }
+
+    // 两侧显示行数必须一致，否则滚动同步会错位。
+    const int total = qMax(int(m_leftDisplayLines.size()),
+                           int(m_rightDisplayLines.size()));
+    while (m_leftDisplayLines.size() < total) {
+        m_leftDisplayLines.append(QString());
+        m_leftDisplayNumbers.append(-1);
+    }
+    while (m_rightDisplayLines.size() < total) {
+        m_rightDisplayLines.append(QString());
+        m_rightDisplayNumbers.append(-1);
+    }
+}
+
+void FileCompareView::applyDisplayModel(bool force)
+{
+    const bool leftChanged = force || m_leftDisplayLines != m_shownLeftDisplay
+                             || m_leftDisplayNumbers != m_shownLeftNumbers;
+    const bool rightChanged = force || m_rightDisplayLines != m_shownRightDisplay
+                              || m_rightDisplayNumbers != m_shownRightNumbers;
+    if (!leftChanged && !rightChanged)
+        return;
+
+    const int leftScroll = m_leftPane->firstVisibleLine();
+    const int rightScroll = m_rightPane->firstVisibleLine();
+    const int leftCursor = m_leftPane->textCursor().blockNumber();
+    const int rightCursor = m_rightPane->textCursor().blockNumber();
+
+    // 重建文本会触发 cursorPositionChanged，先抑制以免“当前行”被重置。
+    m_syncing = true;
+    if (leftChanged) {
+        m_leftPane->setDisplayLines(m_leftDisplayLines, m_leftDisplayNumbers);
+        m_shownLeftDisplay = m_leftDisplayLines;
+        m_shownLeftNumbers = m_leftDisplayNumbers;
+    }
+    if (rightChanged) {
+        m_rightPane->setDisplayLines(m_rightDisplayLines, m_rightDisplayNumbers);
+        m_shownRightDisplay = m_rightDisplayLines;
+        m_shownRightNumbers = m_rightDisplayNumbers;
+    }
+
+    const int rows = qMax(1, int(m_leftDisplayLines.size()));
+    m_leftPane->scrollToLine(qBound(0, leftScroll, rows - 1));
+    m_rightPane->scrollToLine(qBound(0, rightScroll, rows - 1));
+    const QTextBlock leftBlock =
+        m_leftPane->document()->findBlockByNumber(qBound(0, leftCursor, rows - 1));
+    if (leftBlock.isValid())
+        m_leftPane->setTextCursor(QTextCursor(leftBlock));
+    const QTextBlock rightBlock =
+        m_rightPane->document()->findBlockByNumber(qBound(0, rightCursor, rows - 1));
+    if (rightBlock.isValid())
+        m_rightPane->setTextCursor(QTextCursor(rightBlock));
+    m_syncing = false;
+}
+
+void FileCompareView::updateHighlights(bool forceDisplayReset)
+{
+    m_blocks = DiffEngine::diffLines(diffInputLines(true), diffInputLines(false), m_options);
+    rebuildDisplayModel();
+    applyDisplayModel(forceDisplayReset);
+    updateHighlightSelections();
+}
+
+void FileCompareView::updateHighlightSelections()
+{
+    const QColor removedBg = Theme::color(QStringLiteral("diffRemoved"));
+    const QColor addedBg = Theme::color(QStringLiteral("diffAdded"));
+    const QColor changedBg = Theme::color(QStringLiteral("diffModified"));
+    const QColor movedBg = Theme::color(QStringLiteral("moved"));
+    const QColor fillerBg = Theme::color(QStringLiteral("diffFiller"));
+    const QColor inlineLeft = Theme::color(QStringLiteral("inlineDiff"));
+    const QColor inlineRight = Theme::color(QStringLiteral("diffAdded")).darker(120);
+
+    QVector<DiffLineHighlight> leftHighlights;
+    QVector<DiffLineHighlight> rightHighlights;
+    m_leftPane->clearInlineHighlights();
+    m_rightPane->clearInlineHighlights();
+
+    const bool ignoreWhitespace = m_options.whitespace != DiffEngine::Whitespace::Compare;
+
+    // 当前差异块整体使用更醒目的底色，便于定位。
+    const QColor currentBg = Theme::color(QStringLiteral("diffCurrent"));
+
+    for (int index = 0; index < m_blocks.size(); ++index) {
+        const DiffBlock& block = m_blocks.at(index);
+        if (block.equal)
+            continue;
+
+        const int start = (index < m_blockDisplayStart.size())
+                              ? m_blockDisplayStart.at(index) : 0;
+        const int rows = qMax(block.leftCount, block.rightCount);
+        const bool current = (index == m_currentDiffIndex);
+
+        if (block.leftCount > 0) {
+            DiffLineHighlight h;
+            h.startLine = start;
+            h.lineCount = block.leftCount;
+            h.background = current ? currentBg
+                                   : block.moved ? movedBg
+                                                 : (block.isLeftOnly() ? removedBg : changedBg);
+            leftHighlights.append(h);
+        }
+        if (block.leftCount < rows) {
+            DiffLineHighlight h;
+            h.startLine = start + block.leftCount;
+            h.lineCount = rows - block.leftCount;
+            h.background = fillerBg;
+            leftHighlights.append(h);
+        }
+        if (block.rightCount > 0) {
+            DiffLineHighlight h;
+            h.startLine = start;
+            h.lineCount = block.rightCount;
+            h.background = current ? currentBg
+                                   : block.moved ? movedBg
+                                                 : (block.isRightOnly() ? addedBg : changedBg);
+            rightHighlights.append(h);
+        }
+        if (block.rightCount < rows) {
+            DiffLineHighlight h;
+            h.startLine = start + block.rightCount;
+            h.lineCount = rows - block.rightCount;
+            h.background = fillerBg;
+            rightHighlights.append(h);
+        }
+
+        if (block.isChange() && block.leftCount == 1 && block.rightCount == 1
+            && m_options.wordLevel) {
+            const QString leftText = block.leftStart < m_leftLines.size()
+                                         ? m_leftLines.at(block.leftStart)
+                                         : QString();
+            const QString rightText = block.rightStart < m_rightLines.size()
+                                          ? m_rightLines.at(block.rightStart)
+                                          : QString();
+            const IntralineDiff intraline =
+                DiffEngine::diffWords(leftText, rightText, m_options.ignoreCase,
+                                      ignoreWhitespace, m_options.charLevel);
+            if (!intraline.leftSpans.isEmpty())
+                m_leftPane->addInlineHighlight(start, intraline.leftSpans, inlineLeft);
+            if (!intraline.rightSpans.isEmpty())
+                m_rightPane->addInlineHighlight(start, intraline.rightSpans, inlineRight);
+        }
+    }
+
+    m_leftPane->setLineHighlights(leftHighlights);
+    m_rightPane->setLineHighlights(rightHighlights);
+}
+
+int FileCompareView::blockIndexForDisplayLine(int displayLine) const
+{
+    for (int index = 0; index < m_blocks.size(); ++index) {
+        const int start = index < m_blockDisplayStart.size()
+                              ? m_blockDisplayStart.at(index) : 0;
+        const int rows = qMax(m_blocks.at(index).leftCount, m_blocks.at(index).rightCount);
+        if (displayLine >= start && displayLine < start + rows)
+            return index;
+        if (start > displayLine)
+            break;
+    }
+    return -1;
+}
+
+int FileCompareView::displayLineForRealLine(int realLine) const
+{
+    if (realLine < 0)
+        return -1;
+    const int index = int(m_leftDisplayNumbers.indexOf(realLine));
+    return index;
+}
+
+int FileCompareView::realLineForDisplayLine(int displayLine, bool leftSide) const
+{
+    const QVector<int>& numbers = leftSide ? m_leftDisplayNumbers : m_rightDisplayNumbers;
+    if (displayLine < 0 || displayLine >= numbers.size())
+        return -1;
+    return numbers.at(displayLine);
+}
+
+int FileCompareView::realInsertIndexForDisplayLine(int displayLine, bool leftSide) const
+{
+    const QVector<int>& numbers = leftSide ? m_leftDisplayNumbers : m_rightDisplayNumbers;
+    const int limit = qBound(0, displayLine, int(numbers.size()));
+    int real = 0;
+    for (int i = 0; i < limit; ++i) {
+        if (numbers.at(i) >= 0)
+            ++real;
+    }
+    return real;
+}
+
+
+int FileCompareView::diffCount() const
+{
+    return DiffEngine::diffBlockCount(m_blocks);
+}
+
+void FileCompareView::navigateToBlock(int blockIndex)
+{
+    if (blockIndex < 0 || blockIndex >= m_blocks.size())
+        return;
+
+    const DiffBlock& block = m_blocks.at(blockIndex);
+    m_currentDiffIndex = blockIndex;
+    const int display = blockIndex < m_blockDisplayStart.size()
+                            ? m_blockDisplayStart.at(blockIndex) : 0;
+    const int rows = qMax(block.leftCount, block.rightCount);
+
+    // 差异块已完整显示在当前视口内时不滚动，只切换高亮，避免视图跳动。
+    const bool fullyVisible =
+        rows > 0 && m_leftPane->isLineVisible(display)
+        && m_leftPane->isLineVisible(display + rows - 1);
+    if (!fullyVisible) {
+        // 向上保留若干行上下文，便于定位当前差异。
+        const int target = qMax(0, display - kDiffContextLines);
+        m_syncing = true;
+        m_leftPane->scrollToLine(target);
+        m_rightPane->scrollToLine(target);
+        m_syncing = false;
+    }
+
+    const int currentLine = qMax(0, display);
+    const QTextBlock textBlock =
+        m_leftPane->document()->findBlockByNumber(currentLine);
+    m_syncing = true;
+    if (textBlock.isValid())
+        m_leftPane->setTextCursor(QTextCursor(textBlock));
+    m_syncing = false;
+    updateHighlightSelections();
+    m_leftPane->setFocus();
+
+    emit statusMessage(tr("Difference %1 / %2 (left line %3)")
+                           .arg(blockIndex + 1)
+                           .arg(m_blocks.size())
+                           .arg(block.leftCount > 0 ? block.leftStart + 1
+                                                    : block.rightStart + 1));
+}
+
+void FileCompareView::goToNextDiff()
+{
+    if (m_blocks.isEmpty() || diffCount() == 0) {
+        emit statusMessage(tr("No differences."));
+        return;
+    }
+    // 到最后一个差异后不再绕回第一个。
+    for (int i = m_currentDiffIndex + 1; i < m_blocks.size(); ++i) {
+        if (!m_blocks.at(i).equal) {
+            navigateToBlock(i);
+            return;
+        }
+    }
+    emit statusMessage(tr("Already at the last difference."));
+}
+
+void FileCompareView::goToPreviousDiff()
+{
+    if (m_blocks.isEmpty() || diffCount() == 0) {
+        emit statusMessage(tr("No differences."));
+        return;
+    }
+    // 尚未定位时从末尾开始；到第一个差异后不再绕回最后一个。
+    const int start = m_currentDiffIndex < 0 ? int(m_blocks.size()) - 1
+                                             : m_currentDiffIndex - 1;
+    for (int i = start; i >= 0; --i) {
+        if (!m_blocks.at(i).equal) {
+            navigateToBlock(i);
+            return;
+        }
+    }
+    emit statusMessage(tr("Already at the first difference."));
+}
+
+void FileCompareView::goToFirstDiff()
+{
+    const int index = DiffEngine::firstDiffBlock(m_blocks);
+    if (index < 0)
+        emit statusMessage(tr("No differences."));
+    else
+        navigateToBlock(index);
+}
+
+void FileCompareView::goToLastDiff()
+{
+    const int index = DiffEngine::lastDiffBlock(m_blocks);
+    if (index < 0)
+        emit statusMessage(tr("No differences."));
+    else
+        navigateToBlock(index);
+}
+
+void FileCompareView::copyLeftToRight()
+{
+    const int line = m_leftPane->textCursor().blockNumber();
+    const int index = blockIndexForDisplayLine(line);
+    if (index < 0 || m_blocks.at(index).equal) {
+        emit statusMessage(tr("There is no difference block to copy at the cursor."));
+        return;
+    }
+    const DiffBlock& block = m_blocks.at(index);
+    const QStringList source = m_leftLines.mid(block.leftStart, block.leftCount);
+    m_rightLines = replaceRange(m_rightLines, block.rightStart, block.rightCount,
+                                source);
+    m_rightModified = true;
+    applyEdit(false);
+    emit statusMessage(tr("Copied %1 lines from left to right.").arg(source.size()));
+}
+
+void FileCompareView::copyRightToLeft()
+{
+    const int line = m_rightPane->textCursor().blockNumber();
+    const int index = blockIndexForDisplayLine(line);
+    if (index < 0 || m_blocks.at(index).equal) {
+        emit statusMessage(tr("There is no difference block to copy at the cursor."));
+        return;
+    }
+    const DiffBlock& block = m_blocks.at(index);
+    const QStringList source = m_rightLines.mid(block.rightStart, block.rightCount);
+    m_leftLines = replaceRange(m_leftLines, block.leftStart, block.leftCount, source);
+    m_leftModified = true;
+    applyEdit(true);
+    emit statusMessage(tr("Copied %1 lines from right to left.").arg(source.size()));
+}
+
+QStringList FileCompareView::selectedLines(DiffPane* pane) const
+{
+    const QTextCursor cursor = pane->textCursor();
+    if (!cursor.hasSelection())
+        return QStringList();
+
+    QTextDocument* doc = pane->document();
+    const QTextBlock startBlock = doc->findBlock(cursor.selectionStart());
+    QTextBlock endBlock = doc->findBlock(cursor.selectionEnd());
+    if (endBlock.isValid() && cursor.selectionEnd() == endBlock.position()
+        && endBlock.blockNumber() > startBlock.blockNumber()) {
+        endBlock = endBlock.previous();
+    }
+    if (!startBlock.isValid() || !endBlock.isValid())
+        return QStringList();
+
+    const QStringList realLines = pane == m_leftPane ? m_leftLines : m_rightLines;
+    const QVector<int>& numbers = pane == m_leftPane ? m_leftDisplayNumbers
+                                                     : m_rightDisplayNumbers;
+    const int start = startBlock.blockNumber();
+    const int count = endBlock.blockNumber() - start + 1;
+
+    QStringList result;
+    for (int i = start; i < start + count; ++i) {
+        if (i < 0 || i >= numbers.size())
+            continue;
+        const int real = numbers.at(i);
+        if (real >= 0 && real < realLines.size())
+            result.append(realLines.at(real));
+    }
+    return result;
+}
+
+void FileCompareView::copyLeftSelectionToRight()
+{
+    const QStringList selection = selectedLines(m_leftPane);
+    if (selection.isEmpty()) {
+        emit statusMessage(tr("Select the lines to copy on the left first."));
+        return;
+    }
+
+    const int line = m_rightPane->textCursor().blockNumber();
+    const int index = blockIndexForDisplayLine(line);
+    if (index >= 0 && !m_blocks.at(index).equal) {
+        const DiffBlock& block = m_blocks.at(index);
+        m_rightLines = replaceRange(m_rightLines, block.rightStart, block.rightCount,
+                                    selection);
+    } else {
+        const int insertAt = realInsertIndexForDisplayLine(line, false);
+        for (int i = 0; i < selection.size(); ++i)
+            m_rightLines.insert(insertAt + i, selection.at(i));
+    }
+    m_rightModified = true;
+    applyEdit(false);
+    emit statusMessage(tr("Copied %1 selected lines from left to right.").arg(selection.size()));
+}
+
+void FileCompareView::copyRightSelectionToLeft()
+{
+    const QStringList selection = selectedLines(m_rightPane);
+    if (selection.isEmpty()) {
+        emit statusMessage(tr("Select the lines to copy on the right first."));
+        return;
+    }
+
+    const int line = m_leftPane->textCursor().blockNumber();
+    const int index = blockIndexForDisplayLine(line);
+    if (index >= 0 && !m_blocks.at(index).equal) {
+        const DiffBlock& block = m_blocks.at(index);
+        m_leftLines = replaceRange(m_leftLines, block.leftStart, block.leftCount,
+                                   selection);
+    } else {
+        const int insertAt = realInsertIndexForDisplayLine(line, true);
+        for (int i = 0; i < selection.size(); ++i)
+            m_leftLines.insert(insertAt + i, selection.at(i));
+    }
+    m_leftModified = true;
+    applyEdit(true);
+    emit statusMessage(tr("Copied %1 selected lines from right to left.").arg(selection.size()));
+}
+
+void FileCompareView::applyEdit(bool leftSide)
+{
+    if (leftSide) {
+        m_leftDoc.setPlainLines(m_leftLines);
+        m_leftDoc.setModified(true);
+    } else {
+        m_rightDoc.setPlainLines(m_rightLines);
+        m_rightDoc.setModified(true);
+    }
+    m_currentDiffIndex = -1;
+    updatePanesFromModel(true);
+    emit modifiedChanged(isModified());
+}
+
+bool FileCompareView::backupBeforeSave(const QString& path)
+{
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return true;
+
+    BackupOptions options = Settings::instance().backupOptions();
+    if (!options.enabled || !options.forFileCompare)
+        return true;
+
+    QString error;
+    if (!BackupManager::backupFile(path, QFileInfo(path).absolutePath(), options,
+                                   &error)) {
+        emit statusMessage(error);
+        return false;
+    }
+    return true;
+}
+
+bool FileCompareView::saveLeft(QString* error)
+{
+    if (!m_leftIsFile || m_leftDoc.path().isEmpty()) {
+        if (error)
+            *error = tr("The left document has no file path. Use \"Save As\" instead.");
+        return false;
+    }
+    if (!backupBeforeSave(m_leftDoc.path()))
+        return false;
+    const QDateTime originalTime = Settings::instance().preserveTimestamps()
+        ? QFileInfo(m_leftDoc.path()).lastModified() : QDateTime();
+
+    m_leftDoc.setPlainLines(m_leftLines);
+    if (!m_leftDoc.save(m_leftDoc.path(), error))
+        return false;
+    if (originalTime.isValid()) {
+        QFile file(m_leftDoc.path());
+        if (file.open(QIODevice::ReadWrite))
+            file.setFileTime(originalTime, QFileDevice::FileModificationTime);
+    }
+    m_leftModified = false;
+    m_leftDoc.setModified(false);
+    emit modifiedChanged(isModified());
+    emit statusMessage(tr("Saved %1").arg(m_leftDoc.path()));
+    return true;
+}
+
+bool FileCompareView::saveRight(QString* error)
+{
+    if (!m_rightIsFile || m_rightDoc.path().isEmpty()) {
+        if (error)
+            *error = tr("The right document has no file path. Use \"Save As\" instead.");
+        return false;
+    }
+    if (!backupBeforeSave(m_rightDoc.path()))
+        return false;
+    const QDateTime originalTime = Settings::instance().preserveTimestamps()
+        ? QFileInfo(m_rightDoc.path()).lastModified() : QDateTime();
+
+    m_rightDoc.setPlainLines(m_rightLines);
+    if (!m_rightDoc.save(m_rightDoc.path(), error))
+        return false;
+    if (originalTime.isValid()) {
+        QFile file(m_rightDoc.path());
+        if (file.open(QIODevice::ReadWrite))
+            file.setFileTime(originalTime, QFileDevice::FileModificationTime);
+    }
+    m_rightModified = false;
+    m_rightDoc.setModified(false);
+    emit modifiedChanged(isModified());
+    emit statusMessage(tr("Saved %1").arg(m_rightDoc.path()));
+    return true;
+}
+
+bool FileCompareView::saveLeftAs(const QString& path, QString* error)
+{
+    m_leftDoc.setPlainLines(m_leftLines);
+    if (!m_leftDoc.save(path, error))
+        return false;
+    m_leftDoc.setPath(path);
+    m_leftIsFile = true;
+    m_leftModified = false;
+    m_leftDoc.setModified(false);
+    m_leftPane->setLanguageForFile(path);
+    emit modifiedChanged(isModified());
+    return true;
+}
+
+bool FileCompareView::saveRightAs(const QString& path, QString* error)
+{
+    m_rightDoc.setPlainLines(m_rightLines);
+    if (!m_rightDoc.save(path, error))
+        return false;
+    m_rightDoc.setPath(path);
+    m_rightIsFile = true;
+    m_rightModified = false;
+    m_rightDoc.setModified(false);
+    m_rightPane->setLanguageForFile(path);
+    emit modifiedChanged(isModified());
+    return true;
+}
+
+void FileCompareView::setLineFilter(const QString& filter)
+{
+    if (m_filterEdit)
+        m_filterEdit->setText(filter);
+    else
+        applyLineFilter();
+}
+
+QString FileCompareView::lineFilter() const
+{
+    return m_filterEdit ? m_filterEdit->text() : QString();
+}
+
+void FileCompareView::applyLineFilter()
+{
+    if (!m_leftPane || !m_rightPane)
+        return;
+
+    const QString text = m_filterEdit ? m_filterEdit->text() : QString();
+    const bool regexMode = text.startsWith(QLatin1String("le:"));
+    const QString pattern = regexMode ? text.mid(3) : text;
+    QRegularExpression expression;
+    if (regexMode && !pattern.isEmpty()) {
+        expression = QRegularExpression(pattern,
+                                        QRegularExpression::CaseInsensitiveOption);
+    }
+
+    const bool showAll = text.isEmpty();
+    const auto matches = [&](const QString& line) {
+        if (showAll)
+            return true;
+        if (regexMode)
+            return expression.isValid() && expression.match(line).hasMatch();
+        return line.contains(pattern, Qt::CaseInsensitive);
+    };
+
+    // 按显示行过滤，filler 行跟随对侧同显示行的可见性，避免左右错位。
+    const int rows = qMax(int(m_leftDisplayLines.size()),
+                          int(m_rightDisplayLines.size()));
+    for (int i = 0; i < rows; ++i) {
+        const int leftReal = i < m_leftDisplayNumbers.size()
+                                 ? m_leftDisplayNumbers.at(i) : -1;
+        const int rightReal = i < m_rightDisplayNumbers.size()
+                                  ? m_rightDisplayNumbers.at(i) : -1;
+        const QString leftText = i < m_leftDisplayLines.size()
+                                     ? m_leftDisplayLines.at(i) : QString();
+        const QString rightText = i < m_rightDisplayLines.size()
+                                      ? m_rightDisplayLines.at(i) : QString();
+        const bool leftVisible = leftReal >= 0 ? matches(leftText) : matches(rightText);
+        const bool rightVisible = rightReal >= 0 ? matches(rightText) : matches(leftText);
+
+        QTextBlock leftBlock = m_leftPane->document()->findBlockByNumber(i);
+        if (leftBlock.isValid())
+            leftBlock.setVisible(leftVisible);
+        QTextBlock rightBlock = m_rightPane->document()->findBlockByNumber(i);
+        if (rightBlock.isValid())
+            rightBlock.setVisible(rightVisible);
+    }
+    m_leftPane->viewport()->update();
+    m_rightPane->viewport()->update();
+}
+
+void FileCompareView::openInExternalEditor(bool leftSide)
+{
+    const QString path = leftSide ? m_leftDoc.path() : m_rightDoc.path();
+    if (path.isEmpty()) {
+        emit statusMessage(tr("This side has no file to open."));
+        return;
+    }
+
+    DiffPane* pane = leftSide ? m_leftPane : m_rightPane;
+    const int displayLine = pane->textCursor().blockNumber();
+    const int realLine = realLineForDisplayLine(displayLine, leftSide);
+    const int line = realLine >= 0
+                         ? realLine + 1
+                         : qMax(1, realInsertIndexForDisplayLine(displayLine, leftSide));
+
+    QString command = Settings::instance().externalEditor().trimmed();
+    if (command.isEmpty())
+        command = QStringLiteral("notepad.exe \"$file\"");
+
+    if (command.contains(QLatin1String("$file")))
+        command.replace(QLatin1String("$file"), path);
+    else
+        command += QStringLiteral(" \"") + path + QLatin1Char('"');
+    command.replace(QLatin1String("$linenum"), QString::number(line));
+
+#ifdef Q_OS_WIN
+    if (!QProcess::startDetached(QStringLiteral("cmd.exe"),
+                                 {QStringLiteral("/c"), command})) {
+#else
+    if (!QProcess::startDetached(QStringLiteral("sh"),
+                                 {QStringLiteral("-c"), command})) {
+#endif
+        emit statusMessage(tr("Cannot start the external editor."));
+        return;
+    }
+    emit statusMessage(tr("Opened %1 in the external editor.").arg(path));
+}
+
+void FileCompareView::reloadFromDisk()
+{
+    if (isModified())
+        return;
+
+    if (m_leftIsFile && m_rightIsFile) {
+        QString error;
+        if (!openFiles(m_leftDoc.path(), m_rightDoc.path(), &error)) {
+            emit statusMessage(error);
+            return;
+        }
+    } else if (m_leftIsFile || m_rightIsFile) {
+        const bool leftSide = m_leftIsFile;
+        const QString path = leftSide ? m_leftDoc.path() : m_rightDoc.path();
+        TextDocument document;
+        QString error;
+        if (!document.load(path, &error, Settings::instance().fileEncoding())) {
+            emit statusMessage(error);
+            return;
+        }
+        if (leftSide) {
+            m_leftDoc = document;
+            m_leftLines = document.plainLines();
+            m_leftModified = false;
+        } else {
+            m_rightDoc = document;
+            m_rightLines = document.plainLines();
+            m_rightModified = false;
+        }
+        updatePanesFromModel(true);
+        refresh();
+        emit modifiedChanged(isModified());
+    }
+    emit statusMessage(tr("Reloaded files from disk."));
+}
+
+void FileCompareView::setupWatcher()
+{
+    if (!m_watcher) {
+        m_watcher = new QFileSystemWatcher(this);
+        connect(m_watcher, &QFileSystemWatcher::fileChanged, this,
+                [this](const QString&) {
+                    if (!Settings::instance().autoReload() || isModified())
+                        return;
+                    reloadFromDisk();
+                });
+    }
+
+    const QStringList watched = m_watcher->files();
+    if (!watched.isEmpty())
+        m_watcher->removePaths(watched);
+
+    if (!Settings::instance().autoReload())
+        return;
+
+    if (m_leftIsFile && !m_leftDoc.path().isEmpty()
+        && QFileInfo::exists(m_leftDoc.path())) {
+        m_watcher->addPath(m_leftDoc.path());
+    }
+    if (m_rightIsFile && !m_rightDoc.path().isEmpty()
+        && QFileInfo::exists(m_rightDoc.path())) {
+        m_watcher->addPath(m_rightDoc.path());
+    }
+}
+
+void FileCompareView::toggleBookmark()
+{
+    const int displayLine = m_leftPane->textCursor().blockNumber();
+    const int line = realLineForDisplayLine(displayLine, true);
+    if (line < 0) {
+        emit statusMessage(tr("Cannot place a bookmark on a filler line."));
+        return;
+    }
+    if (m_bookmarks.contains(line)) {
+        m_bookmarks.remove(line);
+        emit statusMessage(tr("Bookmark removed from line %1.").arg(line + 1));
+    } else {
+        m_bookmarks.insert(line);
+        emit statusMessage(tr("Bookmark added at line %1.").arg(line + 1));
+    }
+    updateBookmarks();
+}
+
+void FileCompareView::updateBookmarks()
+{
+    // 书签按真实行保存，绘制时映射到显示行。
+    QSet<int> displayLines;
+    for (int line : m_bookmarks) {
+        const int display = displayLineForRealLine(line);
+        if (display >= 0)
+            displayLines.insert(display);
+    }
+    if (m_leftPane)
+        m_leftPane->setBookmarks(displayLines);
+    if (m_rightPane)
+        m_rightPane->setBookmarks(displayLines);
+}
+
+void FileCompareView::goToNextBookmark()
+{
+    if (m_bookmarks.isEmpty()) {
+        emit statusMessage(tr("No bookmarks."));
+        return;
+    }
+    const int current = qMax(0, realLineForDisplayLine(
+                                    m_leftPane->textCursor().blockNumber(), true));
+    int target = -1;
+    for (int line : m_bookmarks) {
+        if (line > current && (target < 0 || line < target))
+            target = line;
+    }
+    if (target < 0)
+        target = *std::min_element(m_bookmarks.begin(), m_bookmarks.end());
+    scrollToBookmark(target);
+}
+
+void FileCompareView::goToPreviousBookmark()
+{
+    if (m_bookmarks.isEmpty()) {
+        emit statusMessage(tr("No bookmarks."));
+        return;
+    }
+    const int current = qMax(0, realLineForDisplayLine(
+                                    m_leftPane->textCursor().blockNumber(), true));
+    int target = -1;
+    for (int line : m_bookmarks) {
+        if (line < current && (target < 0 || line > target))
+            target = line;
+    }
+    if (target < 0)
+        target = *std::max_element(m_bookmarks.begin(), m_bookmarks.end());
+    scrollToBookmark(target);
+}
+
+void FileCompareView::scrollToBookmark(int line)
+{
+    const int display = displayLineForRealLine(line);
+    if (display < 0)
+        return;
+    m_syncing = true;
+    m_leftPane->scrollToLine(display);
+    m_rightPane->scrollToLine(display);
+    m_syncing = false;
+    const QTextBlock block = m_leftPane->document()->findBlockByNumber(display);
+    if (block.isValid())
+        m_leftPane->setTextCursor(QTextCursor(block));
+    emit statusMessage(tr("Bookmark at line %1.").arg(line + 1));
+}
+
+void FileCompareView::find()
+{
+    DiffPane* pane = m_rightPane->hasFocus() ? m_rightPane : m_leftPane;
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, tr("Find"),
+                                               tr("Find what:"), QLineEdit::Normal,
+                                               m_lastSearch, &ok);
+    if (!ok || text.isEmpty())
+        return;
+    m_lastSearch = text;
+    findNext();
+    Q_UNUSED(pane);
+}
+
+void FileCompareView::findNext()
+{
+    if (m_lastSearch.isEmpty()) {
+        find();
+        return;
+    }
+
+    DiffPane* pane = m_rightPane->hasFocus() ? m_rightPane : m_leftPane;
+    if (!pane->find(m_lastSearch)) {
+        QTextCursor cursor(pane->document());
+        cursor.movePosition(QTextCursor::Start);
+        pane->setTextCursor(cursor);
+        if (!pane->find(m_lastSearch)) {
+            emit statusMessage(tr("Cannot find \"%1\".").arg(m_lastSearch));
+            return;
+        }
+    }
+    emit statusMessage(tr("Found \"%1\".").arg(m_lastSearch));
+}
+
+} // namespace qwm

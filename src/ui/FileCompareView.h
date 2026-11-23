@@ -1,0 +1,157 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "core/DiffEngine.h"
+#include "core/TextDocument.h"
+
+#include <QSet>
+#include <QWidget>
+#include <QVector>
+
+class QLineEdit;
+class QSplitter;
+class QFileSystemWatcher;
+
+namespace qwm {
+
+class DiffPane;
+class OverviewBar;
+
+// 文本文件比较视图：左右两个 DiffPane，滚动同步、差异导航、
+// 行/选区复制合并、保存、行过滤器、书签、位置窗格与自动重载。
+class FileCompareView : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit FileCompareView(QWidget* parent = nullptr);
+
+    bool openFiles(const QString& leftPath, const QString& rightPath,
+                   QString* error = nullptr);
+    // 单侧打开一个真实文件：保留文件路径，允许编辑后直接保存。
+    bool openSingleFile(const QString& path, bool leftSide, QString* error = nullptr);
+    bool setTexts(const QString& leftText, const QString& rightText,
+                  const QString& leftName = QStringLiteral("Left"),
+                  const QString& rightName = QStringLiteral("Right"));
+
+    bool saveLeft(QString* error = nullptr);
+    bool saveRight(QString* error = nullptr);
+    bool saveLeftAs(const QString& path, QString* error = nullptr);
+    bool saveRightAs(const QString& path, QString* error = nullptr);
+
+    bool isModified() const { return m_leftModified || m_rightModified; }
+    bool leftModified() const { return m_leftModified; }
+    bool rightModified() const { return m_rightModified; }
+    QString leftText() const { return m_leftLines.join(QLatin1Char('\n')); }
+    QString rightText() const { return m_rightLines.join(QLatin1Char('\n')); }
+    QString leftPath() const { return m_leftDoc.path(); }
+    QString rightPath() const { return m_rightDoc.path(); }
+    bool leftHasFile() const { return m_leftIsFile; }
+    bool rightHasFile() const { return m_rightIsFile; }
+    QString leftName() const;
+    QString rightName() const;
+
+    void setDiffOptions(const DiffEngine::Options& options);
+    DiffEngine::Options diffOptions() const { return m_options; }
+    void refresh();
+    void applyEditorOptionsFromSettings();
+
+    // 行过滤器（le: 前缀表示正则，其余按子串匹配）。
+    void setLineFilter(const QString& filter);
+    QString lineFilter() const;
+
+    // 在外部编辑器中打开某一侧文件。
+    void openInExternalEditor(bool leftSide);
+
+    // 文件被外部修改时重新载入（受设置中的自动重载开关控制）。
+    void reloadFromDisk();
+
+    int diffCount() const;
+    int currentDiffIndex() const { return m_currentDiffIndex; }
+
+public slots:
+    void goToNextDiff();
+    void goToPreviousDiff();
+    void goToFirstDiff();
+    void goToLastDiff();
+
+    void copyLeftToRight();
+    void copyRightToLeft();
+    void copyLeftSelectionToRight();
+    void copyRightSelectionToLeft();
+
+    void toggleBookmark();
+    void goToNextBookmark();
+    void goToPreviousBookmark();
+
+    void find();
+    void findNext();
+
+signals:
+    void statusMessage(const QString& message);
+    void modifiedChanged(bool modified);
+
+private:
+    void buildUi();
+    void applyEditorOptions();
+    void updatePanesFromModel(bool resetText);
+    // 重建差异块、显示行模型与高亮（WinMerge 风格：短边补 filler 行）。
+    void updateHighlights(bool forceDisplayReset = false);
+    void rebuildDisplayModel();
+    void applyDisplayModel(bool force = false);
+    void updateHighlightSelections();
+    void applyEdit(bool leftSide);
+    void navigateToBlock(int blockIndex);
+    int blockIndexForDisplayLine(int displayLine) const;
+    int displayLineForRealLine(int realLine) const;
+    int realLineForDisplayLine(int displayLine, bool leftSide) const;
+    int realInsertIndexForDisplayLine(int displayLine, bool leftSide) const;
+    QStringList selectedLines(DiffPane* pane) const;
+    QStringList diffInputLines(bool leftSide) const;
+    void applyLineFilter();
+    void updateBookmarks();
+    void scrollToBookmark(int line);
+    void setupWatcher();
+    bool backupBeforeSave(const QString& path);
+
+    QSplitter* m_splitter = nullptr;
+    DiffPane* m_leftPane = nullptr;
+    DiffPane* m_rightPane = nullptr;
+    OverviewBar* m_overview = nullptr;
+    QLineEdit* m_filterEdit = nullptr;
+    QFileSystemWatcher* m_watcher = nullptr;
+
+    TextDocument m_leftDoc;
+    TextDocument m_rightDoc;
+    QStringList m_leftLines;
+    QStringList m_rightLines;
+
+    DiffEngine::Options m_options;
+    QVector<DiffBlock> m_blocks;
+    int m_currentDiffIndex = -1;
+
+    // 显示行模型：差异块在显示上占 max(左行数, 右行数) 行，
+    // 较短一侧补空白 filler 行（真实行号为 -1），保证两侧后续行对齐。
+    QStringList m_leftDisplayLines;
+    QStringList m_rightDisplayLines;
+    QVector<int> m_leftDisplayNumbers;
+    QVector<int> m_rightDisplayNumbers;
+    QVector<int> m_blockDisplayStart;
+    QVector<DiffBlock> m_displayBlocks;
+    QStringList m_shownLeftDisplay;
+    QStringList m_shownRightDisplay;
+    QVector<int> m_shownLeftNumbers;
+    QVector<int> m_shownRightNumbers;
+
+    bool m_leftModified = false;
+    bool m_rightModified = false;
+    bool m_leftIsFile = false;
+    bool m_rightIsFile = false;
+    bool m_syncing = false;
+
+    QSet<int> m_bookmarks;
+    QString m_lastSearch;
+};
+
+} // namespace qwm

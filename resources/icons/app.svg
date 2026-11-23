@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a76d2"/>
+      <stop offset="1" stop-color="#0b5cab"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="40" fill="url(#bg)"/>
+  <rect x="42" y="58" width="78" height="140" rx="8" fill="#ffffff" opacity="0.92"/>
+  <rect x="136" y="58" width="78" height="140" rx="8" fill="#ffffff" opacity="0.92"/>
+  <g fill="#2a76d2">
+    <rect x="54" y="76" width="54" height="8" rx="4"/>
+    <rect x="54" y="94" width="42" height="8" rx="4"/>
+    <rect x="54" y="112" width="54" height="8" rx="4"/>
+    <rect x="54" y="148" width="38" height="8" rx="4"/>
+    <rect x="148" y="76" width="54" height="8" rx="4"/>
+    <rect x="148" y="112" width="54" height="8" rx="4"/>
+    <rect x="148" y="130" width="44" height="8" rx="4"/>
+    <rect x="148" y="148" width="54" height="8" rx="4"/>
+  </g>
+  <g fill="#ffb74d">
+    <rect x="54" y="130" width="54" height="8" rx="4"/>
+    <rect x="148" y="94" width="42" height="8" rx="4"/>
+  </g>
+  <path d="M120 128 L136 128" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+</svg>

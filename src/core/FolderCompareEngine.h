@@ -1,0 +1,92 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "DiffEngine.h"
+#include "FileFilter.h"
+
+#include <QDateTime>
+#include <QString>
+#include <QVector>
+
+namespace qwm {
+
+enum class CompareMethod {
+    Fast,          // 大小 + 修改时间
+    SizeOnly,      // 仅大小
+    Content,       // 按内容（自动识别二进制/文本）
+    ContentText,   // 强制按文本比较
+    TimeOnly,      // 仅修改时间
+    TimeAndSize,   // 修改时间 + 大小
+    Existence      // 仅存在性
+};
+
+struct FolderCompareOptions {
+    bool recursive = true;
+    bool includeHidden = false;
+    bool followLinks = false;
+    bool compareTimestamps = true;
+    CompareMethod method = CompareMethod::Fast;
+    FileFilter filter;
+    QStringList excludedDirectories;
+    DiffEngine::Options textOptions;
+
+    // WinMerge Compare>Folder 细项。
+    bool stopAfterFirstDiff = false;
+    int timestampToleranceSec = 2;
+    bool ignoreReparsePoints = true;
+    int bigFileThresholdMB = 4;
+    int threadCount = 0;                 // 0 = 自动，1 = 单线程
+    bool detectRenames = false;
+};
+
+struct FolderCompareItem {
+    QString relativePath;
+    QString leftPath;
+    QString middlePath;
+    QString rightPath;
+    bool isDirectory = false;
+    DiffType type = DiffType::None;
+    qint64 leftSize = -1;
+    qint64 rightSize = -1;
+    qint64 middleSize = -1;
+    QDateTime leftTime;
+    QDateTime rightTime;
+    QDateTime middleTime;
+
+    // 重命名检测：非空表示该条目与另一侧的同名条目配对。
+    QString renamedFrom;
+};
+
+// 文件夹比较引擎（同步执行，UI 可放入工作线程）。
+class FolderCompareEngine
+{
+public:
+    static QVector<FolderCompareItem> compare(const QString& leftDir,
+                                              const QString& rightDir,
+                                              const FolderCompareOptions& options,
+                                              bool* aborted = nullptr);
+
+    static QVector<FolderCompareItem> compare3(const QString& leftDir,
+                                               const QString& middleDir,
+                                               const QString& rightDir,
+                                               const FolderCompareOptions& options,
+                                               bool* aborted = nullptr);
+
+    // 单文件/目录比较，供文本视图与文件夹视图共用。
+    static DiffType compareFiles(const QString& leftPath,
+                                 const QString& rightPath,
+                                 const FolderCompareOptions& options);
+
+    static DiffType compareFiles3(const QString& leftPath,
+                                  const QString& middlePath,
+                                  const QString& rightPath,
+                                  const FolderCompareOptions& options);
+
+    // 按内容读取两个文本文件并返回是否相同（用于文件夹视图“按内容比较”）。
+    static bool textFilesEqual(const QString& leftPath,
+                               const QString& rightPath,
+                               const DiffEngine::Options& options);
+};
+
+} // namespace qwm

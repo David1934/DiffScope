@@ -1,0 +1,9 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/icons">
+    <file alias="app.svg">icons/app.svg</file>
+    <file alias="folder_24.png">icons/wm/folder_24.png</file>
+    <file alias="folder_32.png">icons/wm/folder_32.png</file>
+    <file alias="toolbar32.png">winmerge-icons/toolbar32.png</file>
+  </qresource>
+</RCC>

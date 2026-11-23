@@ -1,0 +1,204 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "FolderCompareDialog.h"
+
+#include "core/Settings.h"
+
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QMessageBox>
+#include <QPair>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QVBoxLayout>
+
+namespace qwm {
+
+FolderCompareDialog::FolderCompareDialog(QWidget* parent)
+    : QDialog(parent)
+{
+    buildUi();
+    loadFromSettings();
+}
+
+void FolderCompareDialog::buildUi()
+{
+    setWindowTitle(tr("Compare Folders"));
+    resize(560, 420);
+
+    auto* layout = new QVBoxLayout(this);
+
+    auto* foldersGroup = new QGroupBox(tr("Folders"), this);
+    auto* foldersForm = new QFormLayout(foldersGroup);
+
+    auto makeFolderRow = [foldersGroup](QLineEdit** edit) {
+        auto* row = new QWidget(foldersGroup);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        auto* lineEdit = new QLineEdit(row);
+        auto* browse = new QPushButton(tr("Browse..."), row);
+        rowLayout->addWidget(lineEdit, 1);
+        rowLayout->addWidget(browse);
+        *edit = lineEdit;
+        return qMakePair(row, browse);
+    };
+
+    const QPair<QWidget*, QPushButton*> leftRow = makeFolderRow(&m_leftEdit);
+    const QPair<QWidget*, QPushButton*> rightRow = makeFolderRow(&m_rightEdit);
+    foldersForm->addRow(tr("Left folder:"), leftRow.first);
+    foldersForm->addRow(tr("Right folder:"), rightRow.first);
+
+    m_recursive = new QCheckBox(tr("Include subdirectories"), foldersGroup);
+    foldersForm->addRow(QString(), m_recursive);
+    layout->addWidget(foldersGroup);
+
+    auto* excludeGroup = new QGroupBox(tr("Exclude directories"), this);
+    auto* excludeLayout = new QVBoxLayout(excludeGroup);
+    m_excludedList = new QListWidget(excludeGroup);
+    m_excludedList->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    excludeLayout->addWidget(m_excludedList, 1);
+
+    auto* excludeRow = new QHBoxLayout;
+    m_excludeEdit = new QLineEdit(excludeGroup);
+    m_excludeEdit->setPlaceholderText(tr("Directory name, for example .git"));
+    auto* addButton = new QPushButton(tr("Add"), excludeGroup);
+    auto* removeButton = new QPushButton(tr("Remove"), excludeGroup);
+    excludeRow->addWidget(m_excludeEdit, 1);
+    excludeRow->addWidget(addButton);
+    excludeRow->addWidget(removeButton);
+    excludeLayout->addLayout(excludeRow);
+
+    auto* hint = new QLabel(
+        tr("Directories whose names match an entry are skipped. Separate multiple names with commas."),
+        excludeGroup);
+    hint->setWordWrap(true);
+    excludeLayout->addWidget(hint);
+    layout->addWidget(excludeGroup, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         this);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Compare"));
+    buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+    layout->addWidget(buttons);
+
+    connect(leftRow.second, &QPushButton::clicked, this, &FolderCompareDialog::browseLeft);
+    connect(rightRow.second, &QPushButton::clicked, this, &FolderCompareDialog::browseRight);
+    connect(addButton, &QPushButton::clicked, this, &FolderCompareDialog::addExclusion);
+    connect(removeButton, &QPushButton::clicked, this, &FolderCompareDialog::removeExclusion);
+    connect(m_excludeEdit, &QLineEdit::returnPressed, this,
+            &FolderCompareDialog::addExclusion);
+    connect(buttons, &QDialogButtonBox::accepted, this, &FolderCompareDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+}
+
+void FolderCompareDialog::loadFromSettings()
+{
+    const Settings& settings = Settings::instance();
+    // 回填上一次比较的文件夹与选项。
+    m_leftEdit->setText(settings.lastFolderCompareLeft());
+    m_rightEdit->setText(settings.lastFolderCompareRight());
+    m_recursive->setChecked(settings.folderRecursive());
+    for (const QString& name : settings.folderExcludedDirectories())
+        m_excludedList->addItem(name);
+}
+
+QString FolderCompareDialog::leftFolder() const
+{
+    return m_leftEdit->text().trimmed();
+}
+
+QString FolderCompareDialog::rightFolder() const
+{
+    return m_rightEdit->text().trimmed();
+}
+
+QStringList FolderCompareDialog::excludedDirectories() const
+{
+    QStringList names;
+    for (int i = 0; i < m_excludedList->count(); ++i)
+        names.append(m_excludedList->item(i)->text());
+    return names;
+}
+
+void FolderCompareDialog::browseLeft()
+{
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("Select Left Folder"), m_leftEdit->text());
+    if (!directory.isEmpty())
+        m_leftEdit->setText(directory);
+}
+
+void FolderCompareDialog::browseRight()
+{
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("Select Right Folder"), m_rightEdit->text());
+    if (!directory.isEmpty())
+        m_rightEdit->setText(directory);
+}
+
+void FolderCompareDialog::addExclusionNames(const QString& text)
+{
+    const QStringList names = text.split(QRegularExpression(QStringLiteral("[,;]")),
+                                         Qt::SkipEmptyParts);
+    for (const QString& raw : names) {
+        const QString name = raw.trimmed();
+        if (name.isEmpty())
+            continue;
+        const QList<QListWidgetItem*> existing =
+            m_excludedList->findItems(name, Qt::MatchFixedString);
+        if (!existing.isEmpty())
+            continue;
+        m_excludedList->addItem(name);
+    }
+}
+
+void FolderCompareDialog::addExclusion()
+{
+    addExclusionNames(m_excludeEdit->text());
+    m_excludeEdit->clear();
+    m_excludeEdit->setFocus();
+}
+
+void FolderCompareDialog::removeExclusion()
+{
+    const QList<QListWidgetItem*> selected = m_excludedList->selectedItems();
+    for (QListWidgetItem* item : selected)
+        delete item;
+}
+
+void FolderCompareDialog::accept()
+{
+    const QString left = leftFolder();
+    const QString right = rightFolder();
+    if (left.isEmpty() || right.isEmpty()) {
+        QMessageBox::warning(this, tr("Compare Folders"),
+                             tr("Both folders must be specified."));
+        return;
+    }
+    if (!QFileInfo(left).isDir()) {
+        QMessageBox::warning(this, tr("Compare Folders"),
+                             tr("Folder does not exist: %1").arg(left));
+        return;
+    }
+    if (!QFileInfo(right).isDir()) {
+        QMessageBox::warning(this, tr("Compare Folders"),
+                             tr("Folder does not exist: %1").arg(right));
+        return;
+    }
+
+    Settings& settings = Settings::instance();
+    settings.setFolderRecursive(m_recursive->isChecked());
+    settings.setFolderExcludedDirectories(excludedDirectories());
+    QDialog::accept();
+}
+
+} // namespace qwm

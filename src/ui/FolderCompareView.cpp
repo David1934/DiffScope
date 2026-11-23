@@ -1,0 +1,1057 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "FolderCompareView.h"
+#include "Theme.h"
+#include "UiIcons.h"
+#include "core/BackupManager.h"
+#include "core/Settings.h"
+
+#include <QAction>
+#include <QColor>
+#include <QComboBox>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QIcon>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPalette>
+#include <QPixmap>
+#include <QPolygonF>
+#include <QProgressBar>
+#include <QSignalBlocker>
+#include <QStyle>
+#include <QThreadPool>
+#include <QTimer>
+#include <QToolBar>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
+
+#include <functional>
+
+namespace qwm {
+
+namespace {
+
+QString formatSize(qint64 size)
+{
+    if (size < 0)
+        return QStringLiteral("-");
+    if (size < 1024)
+        return QObject::tr("%1 B").arg(size);
+    if (size < 1024 * 1024)
+        return QObject::tr("%1 KB").arg(size / 1024.0, 0, 'f', 1);
+    if (size < 1024LL * 1024 * 1024)
+        return QObject::tr("%1 MB").arg(size / (1024.0 * 1024.0), 0, 'f', 1);
+    return QObject::tr("%1 GB").arg(size / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+}
+
+QString formatTime(const QDateTime& time)
+{
+    return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+                          : QStringLiteral("-");
+}
+
+// 同步方向列在双目录模式下的列号。
+constexpr int kSyncColumn = 4;
+
+// 同步方向图标：蓝色箭头表示左→右，橙色箭头表示右→左，删除模式为红色叉。
+QIcon syncDirectionIcon(SyncDirection direction)
+{
+    if (direction == SyncDirection::None)
+        return QIcon();
+
+    QPixmap pixmap(32, 32);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.scale(2.0, 2.0);
+
+    if (direction == SyncDirection::Delete) {
+        QPen pen(QColor(0xcc, 0x33, 0x33), 2.0);
+        pen.setCapStyle(Qt::RoundCap);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(3, 3), QPointF(13, 13));
+        painter.drawLine(QPointF(13, 3), QPointF(3, 13));
+    } else {
+        const bool toRight = direction == SyncDirection::LeftToRight;
+        painter.setPen(Qt::NoPen);
+        // 左→右用蓝色，右→左用橙色，方向一目了然。
+        painter.setBrush(toRight ? QColor(0x1f, 0x6f, 0xd1) : QColor(0xd9, 0x7a, 0x1a));
+        QPolygonF arrow;
+        if (toRight) {
+            arrow << QPointF(2, 6.5) << QPointF(8.5, 6.5) << QPointF(8.5, 3.5)
+                  << QPointF(14.5, 8) << QPointF(8.5, 12.5) << QPointF(8.5, 9.5)
+                  << QPointF(2, 9.5);
+        } else {
+            arrow << QPointF(14, 6.5) << QPointF(7.5, 6.5) << QPointF(7.5, 3.5)
+                  << QPointF(1.5, 8) << QPointF(7.5, 12.5) << QPointF(7.5, 9.5)
+                  << QPointF(14, 9.5);
+        }
+        painter.drawPolygon(arrow);
+    }
+    painter.end();
+    return QIcon(pixmap);
+}
+
+bool copyDirectoryContents(const QString& source, const QString& target, QString* error)
+{
+    QDir sourceDir(source);
+    if (!QDir().mkpath(target)) {
+        if (error)
+            *error = QObject::tr("Cannot create directory: %1").arg(target);
+        return false;
+    }
+
+    const QFileInfoList entries =
+        sourceDir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot
+                                    | QDir::Hidden | QDir::System);
+    for (const QFileInfo& entry : entries) {
+        const QString destination = QDir(target).filePath(entry.fileName());
+        if (entry.isDir()) {
+            if (!copyDirectoryContents(entry.absoluteFilePath(), destination, error))
+                return false;
+        } else {
+            if (QFile::exists(destination) && !QFile::remove(destination)) {
+                if (error)
+                    *error = QObject::tr("Cannot overwrite file: %1").arg(destination);
+                return false;
+            }
+            if (!QFile::copy(entry.absoluteFilePath(), destination)) {
+                if (error)
+                    *error = QObject::tr("Cannot copy file: %1").arg(destination);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool copyPath(const QString& source, const QString& target, QString* error)
+{
+    const QFileInfo info(source);
+    if (!info.exists()) {
+        if (error)
+            *error = QObject::tr("Source file does not exist: %1").arg(source);
+        return false;
+    }
+    if (info.isDir())
+        return copyDirectoryContents(source, target, error);
+
+    if (QFile::exists(target) && !QFile::remove(target)) {
+        if (error)
+            *error = QObject::tr("Cannot overwrite file: %1").arg(target);
+        return false;
+    }
+    if (!QFile::copy(source, target)) {
+        if (error)
+            *error = QObject::tr("Cannot copy file: %1").arg(target);
+        return false;
+    }
+    return true;
+}
+
+bool removePath(const QString& path, bool toTrash, QString* error)
+{
+    const QFileInfo info(path);
+    if (!info.exists())
+        return true;
+    if (info.isDir()) {
+        QDir dir(path);
+        if (!dir.removeRecursively()) {
+            if (error)
+                *error = QObject::tr("Cannot delete directory: %1").arg(path);
+            return false;
+        }
+        return true;
+    }
+    if (toTrash) {
+        QString trashed;
+        if (QFile::moveToTrash(path, &trashed))
+            return true;
+        // 回收站不可用时退回永久删除。
+    }
+    if (!QFile::remove(path)) {
+        if (error)
+            *error = QObject::tr("Cannot delete file: %1").arg(path);
+        return false;
+    }
+    return true;
+}
+
+// 扫描中使用的图标：外围顺时针旋转的圆环 + 中间实心方块（点击停止）。
+QIcon scanningIcon(int size, int angle, const QColor& color)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const qreal margin = size * 0.16;
+    const QRectF ring(margin, margin, size - 2 * margin, size - 2 * margin);
+    QPen pen(color, qMax(2.0, size * 0.11));
+    pen.setCapStyle(Qt::RoundCap);
+    painter.setPen(pen);
+    // Qt 的角度逆时针为正；取负角度实现顺时针旋转。
+    painter.drawArc(ring, -angle * 16, 270 * 16);
+
+    const qreal square = size * 0.30;
+    const QRectF center((size - square) / 2.0, (size - square) / 2.0, square, square);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawRoundedRect(center, square * 0.18, square * 0.18);
+    painter.end();
+
+    return QIcon(pixmap);
+}
+
+} // namespace
+
+FolderCompareView::FolderCompareView(QWidget* parent)
+    : QWidget(parent)
+{
+    buildUi();
+    if (!Settings::instance().folderShowSameFiles())
+        setResultFilter(1);
+}
+
+FolderCompareView::~FolderCompareView()
+{
+    m_aborted = true;
+    if (m_watcher && m_watcher->isRunning())
+        m_watcher->waitForFinished();
+}
+
+void FolderCompareView::buildUi()
+{
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
+
+    auto* bar = new QToolBar(this);
+    bar->setIconSize(QSize(20, 20));
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+
+    // 空闲时是 Refresh，扫描中变成“旋转圆环 + 停止方块”，点击即停止。
+    m_refreshAction = bar->addAction(UiIcons::icon(UiIcons::Refresh),
+                                     tr("Refresh"));
+    m_refreshAction->setToolTip(tr("Refresh"));
+    bar->addSeparator();
+    QAction* copyRightAction = bar->addAction(UiIcons::icon(UiIcons::LeftToRight),
+                                              tr("Copy to Right"));
+    QAction* copyLeftAction = bar->addAction(UiIcons::icon(UiIcons::RightToLeft),
+                                             tr("Copy to Left"));
+    QAction* deleteLeftAction = bar->addAction(
+        style()->standardIcon(QStyle::SP_TrashIcon), tr("Delete Left"));
+    QAction* deleteRightAction = bar->addAction(
+        style()->standardIcon(QStyle::SP_TrashIcon), tr("Delete Right"));
+    bar->addSeparator();
+    bar->addWidget(new QLabel(tr("Show: "), this));
+    m_filterCombo = new QComboBox(this);
+    m_filterCombo->addItem(tr("All"));
+    m_filterCombo->addItem(tr("Differences"));
+    m_filterCombo->addItem(tr("Left only"));
+    m_filterCombo->addItem(tr("Right only"));
+    m_filterCombo->addItem(tr("Same"));
+    m_filterCombo->setToolTip(tr("Filter the result list"));
+    bar->addWidget(m_filterCombo);
+    bar->addSeparator();
+
+    m_summary = new QLabel(tr("Select two folders to compare."), this);
+    m_progress = new QProgressBar(this);
+    m_progress->setRange(0, 0);
+    m_progress->setMaximumWidth(140);
+    m_progress->setVisible(false);
+
+    bar->addWidget(m_progress);
+    bar->addWidget(m_summary);
+    layout->addWidget(bar);
+
+    m_tree = new QTreeWidget(this);
+    m_tree->setColumnCount(7);
+    m_tree->setHeaderLabels({tr("Name"), tr("Status"), tr("Left Size"), tr("Right Size"),
+                             tr("Direction"), tr("Left Modified"), tr("Right Modified")});
+    m_tree->setRootIsDecorated(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setUniformRowHeights(true);
+    m_tree->setSortingEnabled(true);
+    m_tree->sortByColumn(0, Qt::AscendingOrder);
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int i = 1; i <= 6; ++i)
+        m_tree->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    layout->addWidget(m_tree, 1);
+
+    connect(m_refreshAction, &QAction::triggered, this, [this] {
+        if (isBusy())
+            abort();
+        else
+            refresh();
+    });
+    connect(copyRightAction, &QAction::triggered, this,
+            &FolderCompareView::copyToRight);
+    connect(copyLeftAction, &QAction::triggered, this,
+            &FolderCompareView::copyToLeft);
+    connect(deleteLeftAction, &QAction::triggered, this,
+            &FolderCompareView::deleteLeft);
+    connect(deleteRightAction, &QAction::triggered, this,
+            &FolderCompareView::deleteRight);
+    connect(m_filterCombo, &QComboBox::currentIndexChanged, this,
+            [this](int index) { setResultFilter(index); });
+    connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
+            &FolderCompareView::onDoubleClicked);
+    connect(m_tree, &QTreeWidget::customContextMenuRequested, this,
+            &FolderCompareView::onContextMenu);
+
+    m_spinTimer = new QTimer(this);
+    m_spinTimer->setInterval(80);
+    connect(m_spinTimer, &QTimer::timeout, this, [this] {
+        if (!isBusy())
+            return;
+        m_spinAngle = (m_spinAngle + 30) % 360;
+        m_refreshAction->setIcon(scanningIcon(
+            32, m_spinAngle, palette().color(QPalette::ButtonText)));
+    });
+
+    m_watcher = new QFutureWatcher<QVector<FolderCompareItem>>(this);
+    connect(m_watcher, &QFutureWatcher<QVector<FolderCompareItem>>::finished,
+            this, &FolderCompareView::onFinished);
+}
+
+FolderCompareOptions FolderCompareView::buildOptions() const
+{
+    Settings& settings = Settings::instance();
+    FolderCompareOptions options;
+    options.recursive = settings.folderRecursive();
+    options.includeHidden = settings.folderIncludeHidden();
+    options.compareTimestamps = true;
+    options.method = static_cast<CompareMethod>(
+        qBound(0, settings.folderCompareMethod(), 6));
+    options.filter = FileFilter::fromString(settings.folderFilter(),
+                                            !settings.folderIgnoreCase());
+    options.excludedDirectories = settings.folderExcludedDirectories();
+    options.textOptions = settings.diffOptions();
+
+    const FolderExtraOptions extra = settings.folderExtraOptions();
+    options.stopAfterFirstDiff = extra.stopAfterFirstDiff;
+    options.timestampToleranceSec = extra.timestampToleranceSec;
+    options.ignoreReparsePoints = extra.ignoreReparsePoints;
+    options.bigFileThresholdMB = extra.bigFileThresholdMB;
+    options.threadCount = extra.threadCount;
+    options.detectRenames = extra.detectRenames;
+    return options;
+}
+
+void FolderCompareView::compare(const QString& leftDir, const QString& rightDir)
+{
+    m_leftRoot = leftDir;
+    m_rightRoot = rightDir;
+    m_middleRoot.clear();
+    m_threeWay = false;
+    m_syncOverrides.clear();
+    startCompare();
+}
+
+void FolderCompareView::compare3(const QString& leftDir, const QString& middleDir,
+                                 const QString& rightDir)
+{
+    m_leftRoot = leftDir;
+    m_middleRoot = middleDir;
+    m_rightRoot = rightDir;
+    m_threeWay = true;
+    m_syncOverrides.clear();
+    startCompare();
+}
+
+void FolderCompareView::refresh()
+{
+    if (!m_leftRoot.isEmpty() && !m_rightRoot.isEmpty())
+        startCompare();
+}
+
+bool FolderCompareView::isBusy() const
+{
+    return m_watcher && m_watcher->isRunning();
+}
+
+void FolderCompareView::abort()
+{
+    if (isBusy()) {
+        m_aborted = true;
+        emit statusMessage(tr("Stopping comparison..."));
+    }
+}
+
+void FolderCompareView::setBusyUi(bool busy)
+{
+    if (busy) {
+        m_spinAngle = 0;
+        m_spinTimer->start();
+        m_refreshAction->setIcon(scanningIcon(
+            32, m_spinAngle, palette().color(QPalette::ButtonText)));
+        m_refreshAction->setToolTip(tr("Stop comparison"));
+        m_refreshAction->setStatusTip(tr("Stop comparison"));
+    } else {
+        m_spinTimer->stop();
+        m_refreshAction->setIcon(UiIcons::icon(UiIcons::Refresh));
+        m_refreshAction->setToolTip(tr("Refresh"));
+        m_refreshAction->setStatusTip(tr("Rescan and compare the folders again"));
+    }
+}
+
+void FolderCompareView::startCompare()
+{
+    if (isBusy()) {
+        m_aborted = true;
+        m_watcher->waitForFinished();
+    }
+
+    m_aborted = false;
+    m_items.clear();
+    m_dirNodes.clear();
+    m_tree->clear();
+    m_summary->setText(tr("Comparing..."));
+    m_progress->setVisible(true);
+
+    if (m_threeWay) {
+        m_tree->setColumnCount(8);
+        m_tree->setHeaderLabels({tr("Name"), tr("Status"), tr("Left Size"), tr("Right Size"),
+                                 tr("Left Modified"), tr("Right Modified"),
+                                 tr("Middle Size"), tr("Middle Modified")});
+    } else {
+        m_tree->setColumnCount(7);
+        m_tree->setHeaderLabels({tr("Name"), tr("Status"), tr("Left Size"), tr("Right Size"),
+                                 tr("Direction"), tr("Left Modified"), tr("Right Modified")});
+    }
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int i = 1; i < m_tree->columnCount(); ++i)
+        m_tree->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
+
+    const QString leftRoot = m_leftRoot;
+    const QString rightRoot = m_rightRoot;
+    const QString middleRoot = m_middleRoot;
+    const bool threeWay = m_threeWay;
+    const FolderCompareOptions options = buildOptions();
+    if (options.threadCount > 0)
+        QThreadPool::globalInstance()->setMaxThreadCount(options.threadCount);
+    bool* aborted = &m_aborted;
+
+    m_watcher->setFuture(QtConcurrent::run([=]() {
+        if (threeWay) {
+            return FolderCompareEngine::compare3(leftRoot, middleRoot, rightRoot,
+                                                  options, aborted);
+        }
+        return FolderCompareEngine::compare(leftRoot, rightRoot, options, aborted);
+    }));
+    setBusyUi(true);
+}
+
+void FolderCompareView::onFinished()
+{
+    m_progress->setVisible(false);
+    setBusyUi(false);
+    if (!m_watcher)
+        return;
+
+    m_items = m_watcher->result();
+    populateTree();
+
+    int same = 0;
+    int different = 0;
+    int only = 0;
+    int conflicts = 0;
+    for (const FolderCompareItem& item : m_items) {
+        switch (item.type) {
+        case DiffType::Same:      ++same; break;
+        case DiffType::Different: ++different; break;
+        case DiffType::Conflict:  ++conflicts; break;
+        case DiffType::LeftOnly:
+        case DiffType::RightOnly:
+        case DiffType::MiddleOnly: ++only; break;
+        default: break;
+        }
+    }
+
+    const QString text = tr("%1 items: %2 same, %3 different, %4 one-sided, %5 conflicts")
+                             .arg(m_items.size())
+                             .arg(same)
+                             .arg(different)
+                             .arg(only)
+                             .arg(conflicts);
+    m_summary->setText(text);
+    emit statusMessage(text);
+}
+
+QTreeWidgetItem* FolderCompareView::ensureDirectoryChain(const QString& relativePath)
+{
+    if (relativePath.isEmpty())
+        return nullptr;
+
+    auto it = m_dirNodes.find(relativePath);
+    if (it != m_dirNodes.end())
+        return it.value();
+
+    const int slash = relativePath.lastIndexOf(QLatin1Char('/'));
+    const QString parentPath = slash < 0 ? QString() : relativePath.left(slash);
+    QTreeWidgetItem* parent = ensureDirectoryChain(parentPath);
+
+    auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_tree);
+    node->setText(0, relativePath.mid(slash + 1));
+    node->setData(0, Qt::UserRole, -1);
+    m_dirNodes.insert(relativePath, node);
+    return node;
+}
+
+void FolderCompareView::populateTree()
+{
+    const bool wasSorting = m_tree->isSortingEnabled();
+    m_tree->setSortingEnabled(false);
+    m_tree->clear();
+    m_dirNodes.clear();
+
+    const QColor differentColor = Theme::color(QStringLiteral("folderDifferent"));
+    const QColor leftOnlyColor = Theme::color(QStringLiteral("folderLeftOnly"));
+    const QColor rightOnlyColor = Theme::color(QStringLiteral("folderRightOnly"));
+    const QColor middleOnlyColor = Theme::color(QStringLiteral("folderMiddleOnly"));
+    const QColor conflictColor = Theme::color(QStringLiteral("folderConflict"));
+
+    for (int i = 0; i < m_items.size(); ++i) {
+        const FolderCompareItem& item = m_items.at(i);
+        QTreeWidgetItem* node = nullptr;
+
+        if (item.isDirectory) {
+            node = ensureDirectoryChain(item.relativePath);
+            if (!node) {
+                node = new QTreeWidgetItem(m_tree);
+                node->setText(0, item.relativePath);
+            }
+        } else {
+            const int slash = item.relativePath.lastIndexOf(QLatin1Char('/'));
+            const QString parentPath = slash < 0 ? QString() : item.relativePath.left(slash);
+            QTreeWidgetItem* parent = ensureDirectoryChain(parentPath);
+            node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_tree);
+            node->setText(0, item.relativePath.mid(slash + 1));
+        }
+
+        node->setData(0, Qt::UserRole, i);
+        if (item.isDirectory)
+            node->setText(1, tr("Directory"));
+        else if (!item.renamedFrom.isEmpty())
+            node->setText(1, tr("Renamed: %1").arg(item.renamedFrom));
+        else
+            node->setText(1, diffTypeName(item.type));
+        node->setText(2, formatSize(item.leftSize));
+        node->setText(3, formatSize(item.rightSize));
+        if (m_threeWay) {
+            node->setText(4, formatTime(item.leftTime));
+            node->setText(5, formatTime(item.rightTime));
+            const QString middleSize = item.middleSize >= 0 ? formatSize(item.middleSize)
+                                                            : QStringLiteral("-");
+            const QString middleTime = item.middleTime.isValid()
+                                           ? formatTime(item.middleTime)
+                                           : QStringLiteral("-");
+            node->setText(6, middleSize);
+            node->setText(7, middleTime);
+        } else {
+            node->setText(5, formatTime(item.leftTime));
+            node->setText(6, formatTime(item.rightTime));
+
+            const SyncDirection direction =
+                item.isDirectory ? SyncDirection::None : syncDirectionFor(item);
+            node->setIcon(kSyncColumn, syncDirectionIcon(direction));
+            QString tip;
+            switch (direction) {
+            case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
+            case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
+            case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
+            case SyncDirection::None:        break;
+            }
+            node->setToolTip(kSyncColumn, tip);
+        }
+
+        QColor color;
+        switch (item.type) {
+        case DiffType::Different: color = differentColor; break;
+        case DiffType::LeftOnly:  color = leftOnlyColor; break;
+        case DiffType::RightOnly: color = rightOnlyColor; break;
+        case DiffType::MiddleOnly: color = middleOnlyColor; break;
+        case DiffType::Conflict:  color = conflictColor; break;
+        default: break;
+        }
+        if (color.isValid()) {
+            const int columns = m_tree->columnCount();
+            for (int c = 1; c < columns; ++c)
+                node->setBackground(c, color);
+        }
+    }
+
+    m_tree->setSortingEnabled(wasSorting);
+    if (wasSorting)
+        m_tree->sortItems(0, Qt::AscendingOrder);
+
+    applyResultFilter();
+    // 目录树默认全部展开，便于直接看到子目录内容。
+    m_tree->expandAll();
+}
+
+void FolderCompareView::setResultFilter(int filter)
+{
+    m_resultFilter = qBound(0, filter, 4);
+    if (m_filterCombo && m_filterCombo->currentIndex() != m_resultFilter) {
+        const QSignalBlocker blocker(m_filterCombo);
+        m_filterCombo->setCurrentIndex(m_resultFilter);
+    }
+    applyResultFilter();
+    m_tree->expandAll();
+}
+
+void FolderCompareView::setShowSameFiles(bool show)
+{
+    if (show) {
+        if (m_resultFilter != 0)
+            setResultFilter(0);
+    } else if (m_resultFilter == 0) {
+        setResultFilter(1);
+    }
+}
+
+void FolderCompareView::applyResultFilter()
+{
+    const auto matches = [this](const FolderCompareItem& item) {
+        switch (m_resultFilter) {
+        case 1: return item.type != DiffType::Same && item.type != DiffType::None;
+        case 2: return item.type == DiffType::LeftOnly;
+        case 3: return item.type == DiffType::RightOnly;
+        case 4: return item.type == DiffType::Same;
+        default: return true;
+        }
+    };
+
+    std::function<bool(QTreeWidgetItem*)> apply = [&](QTreeWidgetItem* node) -> bool {
+        bool anyChildVisible = false;
+        for (int i = 0; i < node->childCount(); ++i)
+            anyChildVisible = apply(node->child(i)) || anyChildVisible;
+
+        const int index = node->data(0, Qt::UserRole).toInt();
+        const FolderCompareItem* item =
+            (index >= 0 && index < m_items.size()) ? &m_items.at(index) : nullptr;
+
+        bool visible = true;
+        if (m_resultFilter != 0) {
+            if (item && !item->isDirectory) {
+                // 文件节点只有自身匹配时才显示。
+                visible = matches(*item);
+            } else {
+                // 目录节点只要自身匹配，或任意后代匹配就保留，
+                // 否则目录会被隐藏并连带隐藏其下的差异文件。
+                visible = anyChildVisible || (item && matches(*item));
+            }
+        }
+
+        node->setHidden(!visible);
+        return visible;
+    };
+
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i)
+        apply(m_tree->topLevelItem(i));
+}
+
+const FolderCompareItem* FolderCompareView::currentItem() const
+{
+    const QTreeWidgetItem* node = m_tree->currentItem();
+    if (!node)
+        return nullptr;
+    const int index = node->data(0, Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size())
+        return nullptr;
+    return &m_items.at(index);
+}
+
+QString FolderCompareView::currentLeftPath() const
+{
+    const FolderCompareItem* item = currentItem();
+    return item ? item->leftPath : QString();
+}
+
+QString FolderCompareView::currentRightPath() const
+{
+    const FolderCompareItem* item = currentItem();
+    return item ? item->rightPath : QString();
+}
+
+void FolderCompareView::onDoubleClicked(QTreeWidgetItem* item, int column)
+{
+    Q_UNUSED(column);
+    if (!item)
+        return;
+    const int index = item->data(0, Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size()) {
+        item->setExpanded(!item->isExpanded());
+        return;
+    }
+    const FolderCompareItem& entry = m_items.at(index);
+    if (entry.isDirectory) {
+        item->setExpanded(!item->isExpanded());
+        return;
+    }
+    emit openRequested(entry.leftPath, entry.rightPath);
+}
+
+void FolderCompareView::onContextMenu(const QPoint& pos)
+{
+    QTreeWidgetItem* node = m_tree->itemAt(pos);
+    if (node)
+        m_tree->setCurrentItem(node);
+
+    // 右键落在方向列的文件行时，弹出同步方向菜单。
+    if (node && !m_threeWay && m_tree->indexAt(pos).column() == kSyncColumn) {
+        const int index = node->data(0, Qt::UserRole).toInt();
+        if (index >= 0 && index < m_items.size() && !m_items.at(index).isDirectory) {
+            showSyncMenu(pos, node);
+            return;
+        }
+    }
+
+    QMenu menu(this);
+    QAction* openAction = menu.addAction(tr("Open Comparison"));
+    menu.addSeparator();
+    QAction* copyRightAction = menu.addAction(tr("Copy to Right"));
+    QAction* copyLeftAction = menu.addAction(tr("Copy to Left"));
+    menu.addSeparator();
+    QAction* deleteLeftAction = menu.addAction(tr("Delete Left"));
+    QAction* deleteRightAction = menu.addAction(tr("Delete Right"));
+    menu.addSeparator();
+    QAction* refreshAction = menu.addAction(tr("Refresh"));
+
+    QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
+    if (!chosen)
+        return;
+
+    if (chosen == openAction) {
+        onDoubleClicked(node, 0);
+    } else if (chosen == copyRightAction) {
+        copyToRight();
+    } else if (chosen == copyLeftAction) {
+        copyToLeft();
+    } else if (chosen == deleteLeftAction) {
+        deleteLeft();
+    } else if (chosen == deleteRightAction) {
+        deleteRight();
+    } else if (chosen == refreshAction) {
+        refresh();
+    }
+}
+
+void FolderCompareView::copyToRight()
+{
+    const FolderCompareItem* item = currentItem();
+    if (!item || item->isDirectory || item->leftPath.isEmpty()) {
+        emit statusMessage(tr("Select an existing file on the left."));
+        return;
+    }
+    const QString target = QDir(m_rightRoot).filePath(item->relativePath);
+    QString error;
+    if (!copyPath(item->leftPath, target, &error)) {
+        QMessageBox::warning(this, tr("Copy Failed"), error);
+        return;
+    }
+    emit statusMessage(tr("Copied to right: %1").arg(item->relativePath));
+    refresh();
+}
+
+void FolderCompareView::copyToLeft()
+{
+    const FolderCompareItem* item = currentItem();
+    if (!item || item->isDirectory || item->rightPath.isEmpty()) {
+        emit statusMessage(tr("Select an existing file on the right."));
+        return;
+    }
+    const QString target = QDir(m_leftRoot).filePath(item->relativePath);
+    QString error;
+    if (!copyPath(item->rightPath, target, &error)) {
+        QMessageBox::warning(this, tr("Copy Failed"), error);
+        return;
+    }
+    emit statusMessage(tr("Copied to left: %1").arg(item->relativePath));
+    refresh();
+}
+
+void FolderCompareView::deleteLeft()
+{
+    const FolderCompareItem* item = currentItem();
+    if (!item || item->leftPath.isEmpty()) {
+        emit statusMessage(tr("Select an existing item on the left."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Confirm Delete"),
+                              tr("Are you sure you want to delete \"%1\" on the left?").arg(item->relativePath))
+        != QMessageBox::Yes) {
+        return;
+    }
+    QString error;
+    const BackupOptions backup = Settings::instance().backupOptions();
+    if (backup.enabled && backup.forFolderCompare && !item->isDirectory) {
+        if (!BackupManager::backupFile(item->leftPath, m_leftRoot, backup, &error)) {
+            QMessageBox::warning(this, tr("Backup Failed"), error);
+            return;
+        }
+    }
+    if (!removePath(item->leftPath, Settings::instance().deleteToTrash(), &error)) {
+        QMessageBox::warning(this, tr("Delete Failed"), error);
+        return;
+    }
+    emit statusMessage(tr("Deleted left: %1").arg(item->relativePath));
+    refresh();
+}
+
+void FolderCompareView::deleteRight()
+{
+    const FolderCompareItem* item = currentItem();
+    if (!item || item->rightPath.isEmpty()) {
+        emit statusMessage(tr("Select an existing item on the right."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Confirm Delete"),
+                              tr("Are you sure you want to delete \"%1\" on the right?").arg(item->relativePath))
+        != QMessageBox::Yes) {
+        return;
+    }
+    QString error;
+    const BackupOptions backup = Settings::instance().backupOptions();
+    if (backup.enabled && backup.forFolderCompare && !item->isDirectory) {
+        if (!BackupManager::backupFile(item->rightPath, m_rightRoot, backup, &error)) {
+            QMessageBox::warning(this, tr("Backup Failed"), error);
+            return;
+        }
+    }
+    if (!removePath(item->rightPath, Settings::instance().deleteToTrash(), &error)) {
+        QMessageBox::warning(this, tr("Delete Failed"), error);
+        return;
+    }
+    emit statusMessage(tr("Deleted right: %1").arg(item->relativePath));
+    refresh();
+}
+
+// 缺省同步方向：新的一端指向旧的一端；时间相同时从大指向小。
+// 仅存在一侧时从存在的一侧指向缺失的一侧；两侧都无需处理时返回 None。
+SyncDirection FolderCompareView::defaultSyncDirection(const FolderCompareItem& item) const
+{
+    if (item.isDirectory)
+        return SyncDirection::None;
+    if (item.type == DiffType::Same)
+        return SyncDirection::None;
+    if (item.type == DiffType::LeftOnly)
+        return SyncDirection::LeftToRight;
+    if (item.type == DiffType::RightOnly)
+        return SyncDirection::RightToLeft;
+
+    if (item.leftTime.isValid() && item.rightTime.isValid()
+        && item.leftTime != item.rightTime) {
+        return item.leftTime > item.rightTime ? SyncDirection::LeftToRight
+                                              : SyncDirection::RightToLeft;
+    }
+    if (item.leftSize >= 0 && item.rightSize >= 0 && item.leftSize != item.rightSize) {
+        return item.leftSize > item.rightSize ? SyncDirection::LeftToRight
+                                              : SyncDirection::RightToLeft;
+    }
+    return SyncDirection::None;
+}
+
+SyncDirection FolderCompareView::syncDirectionFor(const FolderCompareItem& item) const
+{
+    const auto it = m_syncOverrides.constFind(item.relativePath);
+    if (it != m_syncOverrides.constEnd())
+        return it.value();
+    return defaultSyncDirection(item);
+}
+
+void FolderCompareView::updateSyncIcon(QTreeWidgetItem* node)
+{
+    if (!node || m_threeWay)
+        return;
+    const int index = node->data(0, Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size())
+        return;
+    const FolderCompareItem& item = m_items.at(index);
+    if (item.isDirectory)
+        return;
+
+    const SyncDirection direction = syncDirectionFor(item);
+    node->setIcon(kSyncColumn, syncDirectionIcon(direction));
+    QString tip;
+    switch (direction) {
+    case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
+    case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
+    case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
+    case SyncDirection::None:        break;
+    }
+    node->setToolTip(kSyncColumn, tip);
+}
+
+void FolderCompareView::showSyncMenu(const QPoint& pos, QTreeWidgetItem* node)
+{
+    if (!node || m_threeWay)
+        return;
+    const int index = node->data(0, Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size())
+        return;
+    const FolderCompareItem& item = m_items.at(index);
+    if (item.isDirectory)
+        return;
+
+    const SyncDirection direction = syncDirectionFor(item);
+    const bool hasLeft = !item.leftPath.isEmpty();
+    const bool hasRight = !item.rightPath.isEmpty();
+    const bool bothSides = hasLeft && hasRight;
+
+    QMenu menu(this);
+    QAction* reverseAction = menu.addAction(tr("Reverse"));
+    // 只有两侧都存在时才谈得上反转方向；单侧文件只能复制或删除。
+    reverseAction->setEnabled(bothSides
+                              && (direction == SyncDirection::LeftToRight
+                                  || direction == SyncDirection::RightToLeft
+                                  || direction == SyncDirection::Delete));
+    QAction* deleteAction = menu.addAction(tr("Delete"));
+    deleteAction->setEnabled(hasLeft || hasRight);
+    menu.addSeparator();
+    QAction* doAction = menu.addAction(tr("Do it now!"));
+    doAction->setEnabled(direction != SyncDirection::None);
+
+    QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
+    if (!chosen)
+        return;
+
+    const QString key = item.relativePath;
+    if (chosen == reverseAction) {
+        if (direction == SyncDirection::Delete) {
+            // 从“删除”状态恢复为缺省方向。
+            m_syncOverrides.remove(key);
+            updateSyncIcon(node);
+        } else {
+            const SyncDirection reversed = direction == SyncDirection::LeftToRight
+                                               ? SyncDirection::RightToLeft
+                                               : direction == SyncDirection::RightToLeft
+                                                     ? SyncDirection::LeftToRight
+                                                     : SyncDirection::None;
+            if (reversed != SyncDirection::None) {
+                m_syncOverrides.insert(key, reversed);
+                updateSyncIcon(node);
+            }
+        }
+    } else if (chosen == deleteAction) {
+        m_syncOverrides.insert(key, SyncDirection::Delete);
+        updateSyncIcon(node);
+    } else if (chosen == doAction) {
+        executeSyncAction(index);
+    }
+}
+
+void FolderCompareView::executeSyncAction(int index)
+{
+    if (index < 0 || index >= m_items.size())
+        return;
+    const FolderCompareItem item = m_items.at(index);
+    if (item.isDirectory)
+        return;
+    const SyncDirection direction = syncDirectionFor(item);
+    if (direction == SyncDirection::None)
+        return;
+
+    const QString relative = item.relativePath;
+
+    if (direction == SyncDirection::Delete) {
+        if (QMessageBox::question(
+                this, tr("Confirm Delete"),
+                tr("Are you sure you want to delete \"%1\" on both sides?").arg(relative))
+            != QMessageBox::Yes) {
+            return;
+        }
+
+        const BackupOptions backup = Settings::instance().backupOptions();
+        const bool toTrash = Settings::instance().deleteToTrash();
+        const QString paths[2] = {item.leftPath, item.rightPath};
+        const QString roots[2] = {m_leftRoot, m_rightRoot};
+        for (int i = 0; i < 2; ++i) {
+            if (paths[i].isEmpty() || !QFileInfo(paths[i]).exists())
+                continue;
+            QString error;
+            if (backup.enabled && backup.forFolderCompare
+                && !BackupManager::backupFile(paths[i], roots[i], backup, &error)) {
+                QMessageBox::warning(this, tr("Backup Failed"), error);
+                return;
+            }
+            if (!removePath(paths[i], toTrash, &error)) {
+                QMessageBox::warning(this, tr("Delete Failed"), error);
+                return;
+            }
+        }
+        m_syncOverrides.remove(relative);
+        emit statusMessage(tr("Deleted both sides: %1").arg(relative));
+        refresh();
+        return;
+    }
+
+    QString source;
+    QString target;
+    if (direction == SyncDirection::LeftToRight) {
+        source = item.leftPath.isEmpty() ? QDir(m_leftRoot).filePath(relative)
+                                         : item.leftPath;
+        target = QDir(m_rightRoot).filePath(relative);
+    } else {
+        source = item.rightPath.isEmpty() ? QDir(m_rightRoot).filePath(relative)
+                                          : item.rightPath;
+        target = QDir(m_leftRoot).filePath(relative);
+    }
+
+    const QString targetDir = QFileInfo(target).absolutePath();
+    if (!QDir().mkpath(targetDir)) {
+        QMessageBox::warning(this, tr("Copy Failed"),
+                             tr("Cannot create directory: %1").arg(targetDir));
+        return;
+    }
+    QString error;
+    if (!copyPath(source, target, &error)) {
+        QMessageBox::warning(this, tr("Copy Failed"), error);
+        return;
+    }
+    m_syncOverrides.remove(relative);
+    emit statusMessage(direction == SyncDirection::LeftToRight
+                           ? tr("Copied to right: %1").arg(relative)
+                           : tr("Copied to left: %1").arg(relative));
+    refresh();
+}
+
+bool FolderCompareView::exportReport(ReportFormat format, const QString& path,
+                                     QString* error)
+{
+    ReportOptions options;
+    options.title = tr("DiffScope Folder Comparison Report");
+    options.leftRoot = m_leftRoot;
+    options.middleRoot = m_middleRoot;
+    options.rightRoot = m_rightRoot;
+
+    QVector<CompareItemInfo> info;
+    info.reserve(m_items.size());
+    for (const FolderCompareItem& item : m_items) {
+        CompareItemInfo entry;
+        entry.relativePath = item.relativePath;
+        entry.type = item.type;
+        entry.leftSize = item.leftSize;
+        entry.rightSize = item.rightSize;
+        entry.leftTime = item.leftTime;
+        entry.rightTime = item.rightTime;
+        entry.isDirectory = item.isDirectory;
+        info.append(entry);
+    }
+    return ReportWriter::save(path, format, info, options, error);
+}
+
+} // namespace qwm

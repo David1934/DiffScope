@@ -1,3 +1,20 @@
+*.bash           eol=lf
+*.sh             eol=lf
+*.sh.in          eol=lf
+.gitattributes   eol=lf
+*.mk             eol=lf
+*.cpp text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.pro text eol=lf
+CMakeLists.txt text eol=lf
+*.md text eol=lf
+
+*.bat            eol=crlf
+*.bat.in         eol=crlf
+*.sln            eol=crlf
+*.vcproj         eol=crlf
+
 # Prerequisites
 *.d
 

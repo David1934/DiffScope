@@ -1,0 +1,1467 @@
+// DiffScope - a cross-platform reimplementation of WinMerge with Qt.
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "MainWindow.h"
+
+#include "BinaryCompareView.h"
+#include "FileCompareView.h"
+#include "FolderCompareDialog.h"
+#include "FolderCompareView.h"
+#include "ImageCompareView.h"
+#include "MergeDialog.h"
+#include "OptionsDialog.h"
+#include "TableCompareView.h"
+#include "UiIcons.h"
+#include "core/PatchEngine.h"
+#include "core/Settings.h"
+#include "core/ShellIntegration.h"
+#include "core/TextDocument.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QAbstractButton>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QDialog>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPrintDialog>
+#include <QPrinter>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QTextDocument>
+#include <QToolBar>
+#include <QUrl>
+#include "core/ReportWriter.h"
+
+namespace qwm {
+
+namespace {
+
+bool isImageFile(const QString& path)
+{
+    if (!QFileInfo::exists(path))
+        return false;
+    const QByteArray format = QImageReader::imageFormat(path);
+    return !format.isEmpty();
+}
+
+bool isTableFile(const QString& path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("csv") || suffix == QLatin1String("tsv");
+}
+
+QString imageFileFilter()
+{
+    QStringList patterns;
+    const QList<QByteArray> formats = QImageReader::supportedImageFormats();
+    for (const QByteArray& format : formats)
+        patterns.append(QStringLiteral("*.%1").arg(QString::fromLatin1(format)));
+    patterns.removeDuplicates();
+    if (patterns.isEmpty())
+        return QObject::tr("Image files (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)");
+    return QObject::tr("Image files (%1);;All files (*)").arg(patterns.join(QLatin1Char(' ')));
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent)
+{
+    createUi();
+    createMenus();
+    createStatusBar();
+    readSettings();
+    rebuildRecentMenu();
+}
+
+MainWindow::~MainWindow() = default;
+
+void MainWindow::createUi()
+{
+    setWindowTitle(QStringLiteral("DiffScope"));
+    setAcceptDrops(true);
+
+    m_mdi = new QMdiArea(this);
+    m_mdi->setViewMode(QMdiArea::TabbedView);
+    m_mdi->setTabsClosable(true);
+    m_mdi->setTabsMovable(true);
+    m_mdi->setDocumentMode(true);
+    if (QTabBar* tabs = m_mdi->findChild<QTabBar*>())
+        tabs->setElideMode(Qt::ElideLeft);
+    setCentralWidget(m_mdi);
+
+    connect(m_mdi, &QMdiArea::subWindowActivated, this,
+            [this](QMdiSubWindow*) { updateWindowTitle(); });
+}
+
+void MainWindow::createMenus()
+{
+    QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
+
+    QAction* action = fileMenu->addAction(tr("Compare Files..."));
+    action->setShortcut(QKeySequence::Open);
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareFiles);
+
+    action = fileMenu->addAction(tr("Compare Folders..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareFolders);
+
+    action = fileMenu->addAction(tr("Compare Images..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareImages);
+
+    action = fileMenu->addAction(tr("Binary Comparison..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareBinary);
+
+    action = fileMenu->addAction(tr("Table Comparison (CSV/TSV)..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareTables);
+
+    action = fileMenu->addAction(tr("Compare Webpages..."));
+    connect(action, &QAction::triggered, this, &MainWindow::compareWebpages);
+
+    action = fileMenu->addAction(tr("Three-way Merge..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndThreeWayMerge);
+
+    action = fileMenu->addAction(tr("Three-way Folder Comparison..."));
+    connect(action, &QAction::triggered, this, &MainWindow::pickAndThreeWayFolders);
+
+    fileMenu->addSeparator();
+
+    action = fileMenu->addAction(tr("Open Project..."));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+    connect(action, &QAction::triggered, this, &MainWindow::openProject);
+
+    action = fileMenu->addAction(tr("Save Project..."));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
+    connect(action, &QAction::triggered, this, &MainWindow::saveProject);
+
+    m_recentMenu = fileMenu->addMenu(tr("Recent Comparisons"));
+
+    fileMenu->addSeparator();
+
+    action = fileMenu->addAction(tr("Generate Patch..."));
+    connect(action, &QAction::triggered, this, &MainWindow::generatePatch);
+
+    action = fileMenu->addAction(tr("Apply Patch..."));
+    connect(action, &QAction::triggered, this, &MainWindow::applyPatch);
+
+    fileMenu->addSeparator();
+
+    action = fileMenu->addAction(tr("Save"));
+    action->setShortcut(QKeySequence::Save);
+    connect(action, &QAction::triggered, this, &MainWindow::saveActive);
+
+    action = fileMenu->addAction(tr("Save Comparison Result As..."));
+    action->setShortcut(QKeySequence::SaveAs);
+    connect(action, &QAction::triggered, this, &MainWindow::saveActiveAs);
+
+    action = fileMenu->addAction(tr("Export Folder Report..."));
+    connect(action, &QAction::triggered, this, &MainWindow::exportReport);
+
+    action = fileMenu->addAction(tr("Print..."));
+    action->setShortcut(QKeySequence::Print);
+    connect(action, &QAction::triggered, this, &MainWindow::printActive);
+
+    fileMenu->addSeparator();
+
+    action = fileMenu->addAction(tr("Quit"));
+    action->setShortcut(QKeySequence::Quit);
+    connect(action, &QAction::triggered, this, &QWidget::close);
+
+    QMenu* editMenu = menuBar()->addMenu(tr("&Edit"));
+    action = editMenu->addAction(tr("Find..."));
+    action->setShortcut(QKeySequence::Find);
+    connect(action, &QAction::triggered, this, &MainWindow::findInActive);
+
+    action = editMenu->addAction(tr("Find Next"));
+    action->setShortcut(QKeySequence(QStringLiteral("F3")));
+    connect(action, &QAction::triggered, this, &MainWindow::findNextInActive);
+
+    editMenu->addSeparator();
+
+    action = editMenu->addAction(tr("Next Difference"));
+    action->setShortcut(QKeySequence(QStringLiteral("F7")));
+    connect(action, &QAction::triggered, this, &MainWindow::navigateNext);
+
+    action = editMenu->addAction(tr("Previous Difference"));
+    action->setShortcut(QKeySequence(QStringLiteral("Shift+F7")));
+    connect(action, &QAction::triggered, this, &MainWindow::navigatePrevious);
+
+    editMenu->addSeparator();
+
+    action = editMenu->addAction(tr("Copy Left to Right"));
+    action->setShortcut(QKeySequence(QStringLiteral("Alt+Right")));
+    connect(action, &QAction::triggered, this, &MainWindow::copyLeftToRight);
+
+    action = editMenu->addAction(tr("Copy Right to Left"));
+    action->setShortcut(QKeySequence(QStringLiteral("Alt+Left")));
+    connect(action, &QAction::triggered, this, &MainWindow::copyRightToLeft);
+
+    editMenu->addSeparator();
+
+    action = editMenu->addAction(tr("Toggle Bookmark"));
+    action->setShortcut(QKeySequence(QStringLiteral("F2")));
+    connect(action, &QAction::triggered, this, &MainWindow::toggleBookmark);
+
+    action = editMenu->addAction(tr("Next Bookmark"));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+F2")));
+    connect(action, &QAction::triggered, this, &MainWindow::nextBookmark);
+
+    action = editMenu->addAction(tr("Previous Bookmark"));
+    action->setShortcut(QKeySequence(QStringLiteral("Shift+F2")));
+    connect(action, &QAction::triggered, this, &MainWindow::previousBookmark);
+
+    action = editMenu->addAction(tr("Open in External Editor"));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
+    connect(action, &QAction::triggered, this, &MainWindow::openInExternalEditor);
+
+    QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
+    QAction* showSameAction = viewMenu->addAction(tr("Show Same Files"));
+    showSameAction->setCheckable(true);
+    showSameAction->setChecked(Settings::instance().folderShowSameFiles());
+    connect(showSameAction, &QAction::toggled, this, [this](bool show) {
+        Settings::instance().setFolderShowSameFiles(show);
+        for (QMdiSubWindow* sub : m_mdi->subWindowList()) {
+            if (auto* folder = qobject_cast<FolderCompareView*>(sub->widget()))
+                folder->setShowSameFiles(show);
+        }
+    });
+    viewMenu->addSeparator();
+
+    action = viewMenu->addAction(tr("Options..."));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
+    connect(action, &QAction::triggered, this, &MainWindow::showOptions);
+
+    QMenu* themeMenu = viewMenu->addMenu(tr("Theme"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    struct ThemeEntry {
+        QString label;
+        ThemeMode mode;
+    };
+    const ThemeEntry themes[] = {
+        {tr("Light"), ThemeMode::Light},
+        {tr("Dark"), ThemeMode::Dark},
+        {tr("Follow system"), ThemeMode::System},
+    };
+    const QString currentTheme =
+        Settings::instance().value(QStringLiteral("Appearance/Theme"),
+                                   QStringLiteral("light")).toString();
+    for (const ThemeEntry& entry : themes) {
+        QAction* themeAction = themeMenu->addAction(entry.label);
+        themeAction->setCheckable(true);
+        themeGroup->addAction(themeAction);
+        themeAction->setChecked(Theme::modeName(entry.mode) == currentTheme);
+        const ThemeMode mode = entry.mode;
+        connect(themeAction, &QAction::triggered, this, [this, mode] {
+            setThemeMode(mode);
+        });
+    }
+
+    QMenu* shellMenu = viewMenu->addMenu(tr("Shell Integration"));
+    action = shellMenu->addAction(tr("Install context menu entry"));
+    connect(action, &QAction::triggered, this, &MainWindow::installShellIntegration);
+    action = shellMenu->addAction(tr("Remove context menu entry"));
+    connect(action, &QAction::triggered, this, &MainWindow::removeShellIntegration);
+
+    QMenu* windowMenu = menuBar()->addMenu(tr("&Window"));
+    action = windowMenu->addAction(tr("Cascade"));
+    connect(action, &QAction::triggered, m_mdi, &QMdiArea::cascadeSubWindows);
+    action = windowMenu->addAction(tr("Tile"));
+    connect(action, &QAction::triggered, m_mdi, &QMdiArea::tileSubWindows);
+    windowMenu->addSeparator();
+    action = windowMenu->addAction(tr("Close Current Tab"));
+    action->setShortcut(QKeySequence::Close);
+    connect(action, &QAction::triggered, this, [this] {
+        if (QMdiSubWindow* sub = m_mdi->activeSubWindow())
+            sub->close();
+    });
+    action = windowMenu->addAction(tr("Close All Tabs"));
+    connect(action, &QAction::triggered, this, &MainWindow::closeAllWindows);
+
+    QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
+    action = helpMenu->addAction(tr("About DiffScope"));
+    connect(action, &QAction::triggered, this, &MainWindow::showAbout);
+    action = helpMenu->addAction(tr("About Qt"));
+    connect(action, &QAction::triggered, qApp, &QApplication::aboutQt);
+
+    auto* toolbar = addToolBar(tr("Main Toolbar"));
+    toolbar->setObjectName(QStringLiteral("MainToolBar"));
+    toolbar->setIconSize(QSize(24, 24));
+    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+
+    const auto addIconAction = [toolbar](const QIcon& icon, const QString& text) {
+        QAction* iconAction = toolbar->addAction(icon, text);
+        iconAction->setToolTip(text);
+        iconAction->setStatusTip(text);
+        return iconAction;
+    };
+
+    QAction* filesAction = addIconAction(UiIcons::icon(UiIcons::OpenFile),
+                                         tr("Compare Files"));
+    connect(filesAction, &QAction::triggered, this, &MainWindow::pickAndCompareFiles);
+    QAction* foldersAction = addIconAction(UiIcons::folderIcon(), tr("Compare Folders"));
+    connect(foldersAction, &QAction::triggered, this, &MainWindow::pickAndCompareFolders);
+    toolbar->addSeparator();
+    QAction* saveAction = addIconAction(UiIcons::icon(UiIcons::Save), tr("Save"));
+    connect(saveAction, &QAction::triggered, this, &MainWindow::saveActive);
+    QAction* firstAction = addIconAction(UiIcons::icon(UiIcons::FirstDiff),
+                                         tr("First Difference"));
+    connect(firstAction, &QAction::triggered, this, [this] {
+        if (auto* view = activeFileView())
+            view->goToFirstDiff();
+    });
+    QAction* previousAction = addIconAction(UiIcons::icon(UiIcons::PreviousDiff),
+                                            tr("Previous Difference"));
+    connect(previousAction, &QAction::triggered, this, &MainWindow::navigatePrevious);
+    QAction* nextAction = addIconAction(UiIcons::icon(UiIcons::NextDiff),
+                                        tr("Next Difference"));
+    connect(nextAction, &QAction::triggered, this, &MainWindow::navigateNext);
+    QAction* lastAction = addIconAction(UiIcons::icon(UiIcons::LastDiff),
+                                        tr("Last Difference"));
+    connect(lastAction, &QAction::triggered, this, [this] {
+        if (auto* view = activeFileView())
+            view->goToLastDiff();
+    });
+    toolbar->addSeparator();
+    QAction* copyRightAction = addIconAction(UiIcons::icon(UiIcons::LeftToRight),
+                                             tr("Copy Left to Right"));
+    connect(copyRightAction, &QAction::triggered, this, &MainWindow::copyLeftToRight);
+    QAction* copyLeftAction = addIconAction(UiIcons::icon(UiIcons::RightToLeft),
+                                            tr("Copy Right to Left"));
+    connect(copyLeftAction, &QAction::triggered, this, &MainWindow::copyRightToLeft);
+    toolbar->addSeparator();
+    QAction* refreshAction = addIconAction(UiIcons::icon(UiIcons::Refresh), tr("Refresh"));
+    connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshActive);
+    QAction* optionsAction = addIconAction(UiIcons::icon(UiIcons::Options), tr("Options"));
+    connect(optionsAction, &QAction::triggered, this, &MainWindow::showOptions);
+}
+
+void MainWindow::createStatusBar()
+{
+    m_leftLabel = new QLabel(tr("Left: not open"), this);
+    m_rightLabel = new QLabel(tr("Right: not open"), this);
+    m_leftLabel->setMinimumWidth(220);
+    m_rightLabel->setMinimumWidth(220);
+    statusBar()->addPermanentWidget(m_leftLabel, 1);
+    statusBar()->addPermanentWidget(m_rightLabel, 1);
+    statusBar()->showMessage(tr("Ready"));
+}
+
+QString MainWindow::pickFile(const QString& title, const QString& filter)
+{
+    const QString start = Settings::instance().lastDirectory();
+    const QString path = QFileDialog::getOpenFileName(
+        this, title, start, filter.isEmpty() ? tr("All files (*)") : filter);
+    if (!path.isEmpty())
+        Settings::instance().setLastDirectory(QFileInfo(path).absolutePath());
+    return path;
+}
+
+QString MainWindow::pickDirectory(const QString& title)
+{
+    const QString start = Settings::instance().lastDirectory();
+    const QString path = QFileDialog::getExistingDirectory(this, title, start);
+    if (!path.isEmpty())
+        Settings::instance().setLastDirectory(path);
+    return path;
+}
+
+void MainWindow::pickAndCompareFiles()
+{
+    const QString left = pickFile(tr("Select Left File"));
+    if (left.isEmpty())
+        return;
+    const QString right = pickFile(tr("Select Right File"));
+    if (right.isEmpty())
+        return;
+    openFileCompare(left, right);
+}
+
+void MainWindow::pickAndCompareFolders()
+{
+    FolderCompareDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    openFolderCompare(dialog.leftFolder(), dialog.rightFolder());
+}
+
+void MainWindow::pickAndCompareImages()
+{
+    const QString filter = imageFileFilter();
+    const QString left = pickFile(tr("Select Left Image"), filter);
+    if (left.isEmpty())
+        return;
+    const QString right = pickFile(tr("Select Right Image"), filter);
+    if (right.isEmpty())
+        return;
+    openImageCompare(left, right);
+}
+
+void MainWindow::pickAndCompareBinary()
+{
+    const QString left = pickFile(tr("Select Left File"));
+    if (left.isEmpty())
+        return;
+    const QString right = pickFile(tr("Select Right File"));
+    if (right.isEmpty())
+        return;
+    openBinaryCompare(left, right);
+}
+
+void MainWindow::pickAndCompareTables()
+{
+    const QString filter = tr("CSV/TSV files (*.csv *.tsv *.txt);;All files (*)");
+    const QString left = pickFile(tr("Select Left Table File"), filter);
+    if (left.isEmpty())
+        return;
+    const QString right = pickFile(tr("Select Right Table File"), filter);
+    if (right.isEmpty())
+        return;
+    openTableCompare(left, right);
+}
+
+void MainWindow::pickAndThreeWayMerge()
+{
+    const QString base = pickFile(tr("Select BASE File"));
+    if (base.isEmpty())
+        return;
+    const QString left = pickFile(tr("Select Left File"));
+    if (left.isEmpty())
+        return;
+    const QString right = pickFile(tr("Select Right File"));
+    if (right.isEmpty())
+        return;
+
+    MergeDialog dialog(this);
+    QString error;
+    if (!dialog.openFiles(base, left, right, &error)) {
+        showStatus(error);
+        QMessageBox::warning(this, tr("Three-way Merge"), error);
+        return;
+    }
+    dialog.exec();
+}
+
+void MainWindow::pickAndThreeWayFolders()
+{
+    const QString left = pickDirectory(tr("Select Left Folder"));
+    if (left.isEmpty())
+        return;
+    const QString middle = pickDirectory(tr("Select Middle (Base) Folder"));
+    if (middle.isEmpty())
+        return;
+    const QString right = pickDirectory(tr("Select Right Folder"));
+    if (right.isEmpty())
+        return;
+    openFolderCompare3(left, middle, right);
+}
+
+bool MainWindow::openFileCompare(const QString& leftPath, const QString& rightPath)
+{
+    auto* view = new FileCompareView;
+    QString error;
+    bool ok = false;
+
+    if (leftPath.isEmpty() || rightPath.isEmpty()) {
+        const bool leftOnly = rightPath.isEmpty();
+        const QString onlyPath = leftOnly ? leftPath : rightPath;
+        ok = view->openSingleFile(onlyPath, leftOnly, &error);
+    } else {
+        ok = view->openFiles(leftPath, rightPath, &error);
+    }
+
+    if (!ok) {
+        QMessageBox::warning(this, tr("Cannot compare files"),
+                             error.isEmpty() ? tr("Unknown error.") : error);
+        view->deleteLater();
+        return false;
+    }
+
+    connectView(view);
+    addView(view, view->leftName() + QStringLiteral(" ↔ ") + view->rightName());
+    updatePathLabels(leftPath.isEmpty() ? tr("(Empty)") : leftPath,
+                     rightPath.isEmpty() ? tr("(Empty)") : rightPath);
+    if (!leftPath.isEmpty() && !rightPath.isEmpty())
+        rememberPair(leftPath, rightPath);
+    return true;
+}
+
+bool MainWindow::openFolderCompare(const QString& leftPath, const QString& rightPath)
+{
+    if (!QFileInfo(leftPath).isDir() || !QFileInfo(rightPath).isDir()) {
+        QMessageBox::warning(this, tr("Cannot compare folders"),
+                             tr("Select two valid folders."));
+        return false;
+    }
+    auto* view = new FolderCompareView;
+    connectView(view);
+    addView(view, QDir::toNativeSeparators(leftPath) + QStringLiteral(" ↔ ")
+                     + QDir::toNativeSeparators(rightPath));
+    view->compare(leftPath, rightPath);
+    updatePathLabels(leftPath, rightPath);
+    rememberPair(leftPath, rightPath);
+    Settings::instance().setLastFolderComparePair(leftPath, rightPath);
+    return true;
+}
+
+bool MainWindow::openFolderCompare3(const QString& leftPath, const QString& middlePath,
+                                    const QString& rightPath)
+{
+    if (!QFileInfo(leftPath).isDir() || !QFileInfo(middlePath).isDir()
+        || !QFileInfo(rightPath).isDir()) {
+        QMessageBox::warning(this, tr("Cannot compare folders"),
+                             tr("Select three valid folders."));
+        return false;
+    }
+    auto* view = new FolderCompareView;
+    connectView(view);
+    addView(view, QDir::toNativeSeparators(leftPath) + QStringLiteral(" ↔ ")
+                     + QDir::toNativeSeparators(middlePath) + QStringLiteral(" ↔ ")
+                     + QDir::toNativeSeparators(rightPath));
+    view->compare3(leftPath, middlePath, rightPath);
+    updatePathLabels(leftPath, rightPath);
+    showStatus(tr("Three-way folder comparison: %1, %2, %3")
+                   .arg(leftPath)
+                   .arg(middlePath)
+                   .arg(rightPath));
+    return true;
+}
+
+bool MainWindow::openImageCompare(const QString& leftPath, const QString& rightPath)
+{
+    auto* view = new ImageCompareView;
+    QString error;
+    if (!view->openFiles(leftPath, rightPath, &error)) {
+        QMessageBox::warning(this, tr("Cannot compare images"), error);
+        view->deleteLater();
+        return false;
+    }
+    connectView(view);
+    addView(view, QFileInfo(leftPath).fileName() + QStringLiteral(" ↔ ")
+                     + QFileInfo(rightPath).fileName());
+    updatePathLabels(leftPath, rightPath);
+    rememberPair(leftPath, rightPath);
+    return true;
+}
+
+bool MainWindow::openBinaryCompare(const QString& leftPath, const QString& rightPath)
+{
+    auto* view = new BinaryCompareView;
+    QString error;
+    if (!view->openFiles(leftPath, rightPath, &error)) {
+        QMessageBox::warning(this, tr("Cannot compare binary files"), error);
+        view->deleteLater();
+        return false;
+    }
+    connectView(view);
+    addView(view, QFileInfo(leftPath).fileName() + QStringLiteral(" ↔ ")
+                     + QFileInfo(rightPath).fileName());
+    updatePathLabels(leftPath, rightPath);
+    rememberPair(leftPath, rightPath);
+    return true;
+}
+
+bool MainWindow::openTableCompare(const QString& leftPath, const QString& rightPath)
+{
+    auto* view = new TableCompareView;
+    QString error;
+    if (!view->openFiles(leftPath, rightPath, &error)) {
+        QMessageBox::warning(this, tr("Cannot compare tables"), error);
+        view->deleteLater();
+        return false;
+    }
+    connectView(view);
+    addView(view, QFileInfo(leftPath).fileName() + QStringLiteral(" ↔ ")
+                     + QFileInfo(rightPath).fileName());
+    updatePathLabels(leftPath, rightPath);
+    rememberPair(leftPath, rightPath);
+    return true;
+}
+
+void MainWindow::dispatchPaths(const QString& leftPath, const QString& rightPath)
+{
+    if (leftPath.isEmpty() && rightPath.isEmpty())
+        return;
+
+    const QFileInfo leftInfo(leftPath);
+    const QFileInfo rightInfo(rightPath);
+
+    if ((leftInfo.exists() && leftInfo.isDir())
+        || (rightInfo.exists() && rightInfo.isDir())) {
+        openFolderCompare(leftPath, rightPath);
+        return;
+    }
+
+    if (isImageFile(leftPath) && isImageFile(rightPath)) {
+        openImageCompare(leftPath, rightPath);
+        return;
+    }
+
+    if (isTableFile(leftPath) && isTableFile(rightPath)) {
+        openTableCompare(leftPath, rightPath);
+        return;
+    }
+
+    openFileCompare(leftPath, rightPath);
+}
+
+void MainWindow::addView(QWidget* view, const QString& title)
+{
+    QMdiSubWindow* sub = m_mdi->addSubWindow(view);
+    sub->setAttribute(Qt::WA_DeleteOnClose);
+    sub->setWindowTitle(title);
+    view->setWindowTitle(title);
+    sub->resize(qMax(640, width() - 120), qMax(420, height() - 160));
+    sub->show();
+    m_mdi->setActiveSubWindow(sub);
+    connect(sub, &QObject::destroyed, this, &MainWindow::updateWindowTitle);
+    updateWindowTitle();
+}
+
+void MainWindow::connectView(QWidget* view)
+{
+    if (auto* file = qobject_cast<FileCompareView*>(view)) {
+        connect(file, &FileCompareView::statusMessage, this, &MainWindow::showStatus);
+        connect(file, &FileCompareView::modifiedChanged, this,
+                [this](bool) { updateWindowTitle(); });
+        return;
+    }
+    if (auto* folder = qobject_cast<FolderCompareView*>(view)) {
+        connect(folder, &FolderCompareView::statusMessage, this,
+                &MainWindow::showStatus);
+        connect(folder, &FolderCompareView::openRequested, this,
+                &MainWindow::onOpenRequested);
+        return;
+    }
+    if (auto* table = qobject_cast<TableCompareView*>(view)) {
+        connect(table, &TableCompareView::statusMessage, this,
+                &MainWindow::showStatus);
+        return;
+    }
+    if (auto* image = qobject_cast<ImageCompareView*>(view)) {
+        connect(image, &ImageCompareView::statusMessage, this,
+                &MainWindow::showStatus);
+        return;
+    }
+    if (auto* binary = qobject_cast<BinaryCompareView*>(view)) {
+        connect(binary, &BinaryCompareView::statusMessage, this,
+                &MainWindow::showStatus);
+    }
+}
+
+void MainWindow::onOpenRequested(const QString& leftPath, const QString& rightPath)
+{
+    dispatchPaths(leftPath, rightPath);
+}
+
+QWidget* MainWindow::activeView() const
+{
+    if (QMdiSubWindow* sub = m_mdi->activeSubWindow())
+        return sub->widget();
+    return nullptr;
+}
+
+FileCompareView* MainWindow::activeFileView() const
+{
+    return qobject_cast<FileCompareView*>(activeView());
+}
+
+FolderCompareView* MainWindow::activeFolderView() const
+{
+    return qobject_cast<FolderCompareView*>(activeView());
+}
+
+BinaryCompareView* MainWindow::activeBinaryView() const
+{
+    return qobject_cast<BinaryCompareView*>(activeView());
+}
+
+void MainWindow::showStatus(const QString& message)
+{
+    statusBar()->showMessage(message, 12000);
+}
+
+void MainWindow::updateWindowTitle()
+{
+    QString title = QStringLiteral("DiffScope");
+    if (QMdiSubWindow* sub = m_mdi->activeSubWindow()) {
+        QString subTitle = sub->windowTitle();
+        if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
+            if (file->isModified())
+                subTitle.prepend(QStringLiteral("*"));
+        }
+        if (!subTitle.isEmpty())
+            title = subTitle + QStringLiteral(" - DiffScope");
+    }
+    setWindowTitle(title);
+}
+
+void MainWindow::updatePathLabels(const QString& left, const QString& right)
+{
+    m_leftLabel->setText(tr("Left: %1").arg(left.isEmpty() ? tr("(Empty)") : left));
+    m_rightLabel->setText(tr("Right: %1").arg(right.isEmpty() ? tr("(Empty)") : right));
+}
+
+void MainWindow::rememberPair(const QString& leftPath, const QString& rightPath)
+{
+    Settings& settings = Settings::instance();
+    QStringList pairs = settings.value(QStringLiteral("History/RecentPairs")).toStringList();
+    for (int i = pairs.size() - 2; i >= 0; i -= 2) {
+        if (pairs.at(i) == leftPath && pairs.value(i + 1) == rightPath) {
+            pairs.removeAt(i + 1);
+            pairs.removeAt(i);
+        }
+    }
+    pairs.prepend(rightPath);
+    pairs.prepend(leftPath);
+    while (pairs.size() > 16)
+        pairs.removeLast();
+    settings.setValue(QStringLiteral("History/RecentPairs"), pairs);
+    settings.sync();
+    rebuildRecentMenu();
+}
+
+void MainWindow::rebuildRecentMenu()
+{
+    if (!m_recentMenu)
+        return;
+    m_recentMenu->clear();
+
+    const QStringList pairs =
+        Settings::instance().value(QStringLiteral("History/RecentPairs")).toStringList();
+    if (pairs.size() < 2) {
+        QAction* empty = m_recentMenu->addAction(tr("(None)"));
+        empty->setEnabled(false);
+        return;
+    }
+
+    for (int i = 0; i + 1 < pairs.size(); i += 2) {
+        const QString left = pairs.at(i);
+        const QString right = pairs.at(i + 1);
+        QAction* action = m_recentMenu->addAction(
+            left + QStringLiteral("  ↔  ") + right);
+        connect(action, &QAction::triggered, this, [this, left, right] {
+            dispatchPaths(left, right);
+        });
+    }
+}
+
+void MainWindow::saveActive()
+{
+    FileCompareView* file = activeFileView();
+    if (!file) {
+        showStatus(tr("The current tab has no text file to save."));
+        return;
+    }
+    if (file->leftModified())
+        saveActiveSide(true);
+    if (file->rightModified())
+        saveActiveSide(false);
+    if (!file->isModified())
+        showStatus(tr("There are no changes to save."));
+}
+
+void MainWindow::saveActiveSide(bool leftSide)
+{
+    FileCompareView* file = activeFileView();
+    if (!file)
+        return;
+
+    QString error;
+    bool ok = false;
+    const bool hasFile = leftSide ? file->leftHasFile() : file->rightHasFile();
+    const QString currentPath = leftSide ? file->leftPath() : file->rightPath();
+
+    if (hasFile && !currentPath.isEmpty()) {
+        ok = leftSide ? file->saveLeft(&error) : file->saveRight(&error);
+    } else {
+        const QString path = QFileDialog::getSaveFileName(
+            this, leftSide ? tr("Save Left As") : tr("Save Right As"),
+            Settings::instance().lastDirectory(), tr("All files (*)"));
+        if (path.isEmpty())
+            return;
+        Settings::instance().setLastDirectory(QFileInfo(path).absolutePath());
+        ok = leftSide ? file->saveLeftAs(path, &error)
+                      : file->saveRightAs(path, &error);
+    }
+
+    if (!ok && !error.isEmpty())
+        QMessageBox::warning(this, tr("Save Failed"), error);
+    updateWindowTitle();
+}
+
+void MainWindow::saveActiveAs()
+{
+    FileCompareView* file = activeFileView();
+    if (!file) {
+        showStatus(tr("The current tab has no text file to save."));
+        return;
+    }
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Save As"));
+    box.setText(tr("Choose which side to save:"));
+    QAbstractButton* leftButton = box.addButton(tr("Left"), QMessageBox::AcceptRole);
+    QAbstractButton* rightButton = box.addButton(tr("Right"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() == leftButton)
+        saveActiveSide(true);
+    else if (box.clickedButton() == rightButton)
+        saveActiveSide(false);
+}
+
+void MainWindow::exportReport()
+{
+    FolderCompareView* folder = activeFolderView();
+    if (!folder) {
+        showStatus(tr("Switch to a folder comparison tab first."));
+        return;
+    }
+
+    bool ok = false;
+    const QStringList formats{tr("Plain Text"), tr("CSV"), tr("HTML"), tr("XML")};
+    const QString chosen = QInputDialog::getItem(this, tr("Export Report"), tr("Report format:"),
+                                                 formats, 0, false, &ok);
+    if (!ok)
+        return;
+
+    ReportFormat format = ReportFormat::Text;
+    if (chosen == formats.at(1))
+        format = ReportFormat::Csv;
+    else if (chosen == formats.at(2))
+        format = ReportFormat::Html;
+    else if (chosen == formats.at(3))
+        format = ReportFormat::Xml;
+
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export Report"), Settings::instance().lastDirectory(),
+        ReportWriter::fileFilterFor(format));
+    if (path.isEmpty())
+        return;
+    Settings::instance().setLastDirectory(QFileInfo(path).absolutePath());
+
+    QString error;
+    if (!folder->exportReport(format, path, &error)) {
+        QMessageBox::warning(this, tr("Export Failed"), error);
+        return;
+    }
+    showStatus(tr("Report saved: %1").arg(path));
+}
+
+void MainWindow::printActive()
+{
+    FileCompareView* file = activeFileView();
+    if (!file) {
+        showStatus(tr("The current tab has no printable text."));
+        return;
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    QPrintDialog dialog(&printer, this);
+    dialog.setWindowTitle(tr("Print Comparison Result"));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QTextDocument document;
+    document.setPlainText(tr("Left: %1\n\n%2\n\n========== Right: %3 ==========\n\n%4")
+                              .arg(file->leftName())
+                              .arg(file->leftText())
+                              .arg(file->rightName())
+                              .arg(file->rightText()));
+    document.print(&printer);
+}
+
+void MainWindow::generatePatch()
+{
+    const QString oldPath = pickFile(tr("Select the Original File for the Patch"));
+    if (oldPath.isEmpty())
+        return;
+    const QString newPath = pickFile(tr("Select the Target File for the Patch"));
+    if (newPath.isEmpty())
+        return;
+
+    TextDocument oldDoc;
+    TextDocument newDoc;
+    QString error;
+    if (!oldDoc.load(oldPath, &error) || !newDoc.load(newPath, &error)) {
+        QMessageBox::warning(this, tr("Generate Patch"), error);
+        return;
+    }
+    if (oldDoc.isBinary() || newDoc.isBinary()) {
+        QMessageBox::warning(this, tr("Generate Patch"), tr("Cannot generate a text patch for binary files."));
+        return;
+    }
+
+    const QString start = Settings::instance().lastDirectory() + QLatin1Char('/')
+        + QFileInfo(newPath).completeBaseName() + QStringLiteral(".patch");
+    const QString target = QFileDialog::getSaveFileName(
+        this, tr("Save Patch"), start,
+        tr("Patch files (*.patch *.diff);;All files (*)"));
+    if (target.isEmpty())
+        return;
+
+    PatchEngine::Options options;
+    options.format = PatchFormat::Unified;
+    const QString patch = PatchEngine::makePatch(
+        oldDoc.plainLines(), newDoc.plainLines(),
+        QFileInfo(oldPath).fileName(), QFileInfo(newPath).fileName(),
+        Settings::instance().diffOptions(), options);
+
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Generate Patch"),
+                             tr("Cannot write patch file: %1").arg(file.errorString()));
+        return;
+    }
+    file.write(patch.toUtf8());
+    if (!file.commit()) {
+        QMessageBox::warning(this, tr("Generate Patch"),
+                             tr("Failed to save patch: %1").arg(file.errorString()));
+        return;
+    }
+    showStatus(tr("Patch saved to %1").arg(target));
+}
+
+void MainWindow::applyPatch()
+{
+    const QString targetPath = pickFile(tr("Select the File to Apply the Patch To"));
+    if (targetPath.isEmpty())
+        return;
+    const QString patchPath = pickFile(
+        tr("Select Patch File"), tr("Patch files (*.patch *.diff);;All files (*)"));
+    if (patchPath.isEmpty())
+        return;
+
+    QFile patchFile(patchPath);
+    if (!patchFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Apply Patch"),
+                             tr("Cannot read patch file: %1").arg(patchFile.errorString()));
+        return;
+    }
+    const QString patchText = QString::fromUtf8(patchFile.readAll());
+    patchFile.close();
+
+    QString error;
+    if (!PatchEngine::applyToFile(targetPath, patchText, &error,
+                                  Settings::instance().backupFiles())) {
+        QMessageBox::warning(this, tr("Apply Patch"), error);
+        return;
+    }
+    showStatus(tr("Patch applied to %1").arg(targetPath));
+    QMessageBox::information(this, tr("Apply Patch"),
+                             tr("Patch successfully applied to:\n%1").arg(targetPath));
+}
+
+void MainWindow::findInActive()
+{
+    if (FileCompareView* file = activeFileView())
+        file->find();
+    else
+        showStatus(tr("Find is only available in text comparison tabs."));
+}
+
+void MainWindow::findNextInActive()
+{
+    if (FileCompareView* file = activeFileView())
+        file->findNext();
+}
+
+void MainWindow::navigateNext()
+{
+    if (FileCompareView* file = activeFileView())
+        file->goToNextDiff();
+    else if (BinaryCompareView* binary = activeBinaryView())
+        binary->goToNextDiff();
+    else
+        showStatus(tr("The current tab does not support difference navigation."));
+}
+
+void MainWindow::navigatePrevious()
+{
+    if (FileCompareView* file = activeFileView())
+        file->goToPreviousDiff();
+    else if (BinaryCompareView* binary = activeBinaryView())
+        binary->goToPreviousDiff();
+    else
+        showStatus(tr("The current tab does not support difference navigation."));
+}
+
+void MainWindow::copyLeftToRight()
+{
+    if (FileCompareView* file = activeFileView())
+        file->copyLeftToRight();
+    else
+        showStatus(tr("Copy operations are only available for text comparisons."));
+}
+
+void MainWindow::copyRightToLeft()
+{
+    if (FileCompareView* file = activeFileView())
+        file->copyRightToLeft();
+    else
+        showStatus(tr("Copy operations are only available for text comparisons."));
+}
+
+void MainWindow::toggleBookmark()
+{
+    if (FileCompareView* file = activeFileView())
+        file->toggleBookmark();
+    else
+        showStatus(tr("Bookmarks are only available for text comparisons."));
+}
+
+void MainWindow::nextBookmark()
+{
+    if (FileCompareView* file = activeFileView())
+        file->goToNextBookmark();
+}
+
+void MainWindow::previousBookmark()
+{
+    if (FileCompareView* file = activeFileView())
+        file->goToPreviousBookmark();
+}
+
+void MainWindow::openInExternalEditor()
+{
+    if (FileCompareView* file = activeFileView())
+        file->openInExternalEditor(true);
+    else
+        showStatus(tr("Open a text comparison first."));
+}
+
+void MainWindow::refreshActive()
+{
+    if (FileCompareView* file = activeFileView())
+        file->refresh();
+    else if (FolderCompareView* folder = activeFolderView())
+        folder->refresh();
+    else
+        showStatus(tr("The current tab cannot be refreshed."));
+}
+
+void MainWindow::compareWebpages()
+{
+    bool ok = false;
+    const QString leftUrl = QInputDialog::getText(
+        this, tr("Compare Webpages"), tr("Left URL:"), QLineEdit::Normal,
+        QStringLiteral("https://"), &ok);
+    if (!ok || leftUrl.trimmed().isEmpty())
+        return;
+    const QString rightUrl = QInputDialog::getText(
+        this, tr("Compare Webpages"), tr("Right URL:"), QLineEdit::Normal,
+        QStringLiteral("https://"), &ok);
+    if (!ok || rightUrl.trimmed().isEmpty())
+        return;
+
+    const auto download = [](const QString& address, QByteArray* data,
+                             QString* error) -> bool {
+        const QUrl url(address.trimmed());
+        if (!url.isValid()) {
+            *error = tr("Invalid URL: %1").arg(address);
+            return false;
+        }
+        QNetworkAccessManager manager;
+        QNetworkRequest request(url);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+        QNetworkReply* reply = manager.get(request);
+        QEventLoop loop;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (reply->error() != QNetworkReply::NoError) {
+            *error = reply->errorString();
+            reply->deleteLater();
+            return false;
+        }
+        *data = reply->readAll();
+        reply->deleteLater();
+        return true;
+    };
+
+    QByteArray leftData;
+    QByteArray rightData;
+    QString error;
+    if (!download(leftUrl, &leftData, &error)
+        || !download(rightUrl, &rightData, &error)) {
+        QMessageBox::warning(this, tr("Compare Webpages"),
+                             tr("Cannot download the page: %1").arg(error));
+        return;
+    }
+
+    bool bom = false;
+    const QString leftText = TextDocument::decode(
+        leftData, TextDocument::detectEncoding(leftData, &bom));
+    const QString rightText = TextDocument::decode(
+        rightData, TextDocument::detectEncoding(rightData, &bom));
+
+    auto* view = new FileCompareView;
+    view->setDiffOptions(Settings::instance().diffOptions());
+    view->setTexts(leftText, rightText, leftUrl, rightUrl);
+    addView(view, tr("Webpage comparison"));
+    showStatus(tr("Compared HTML source of %1 and %2").arg(leftUrl, rightUrl));
+}
+
+void MainWindow::installShellIntegration()
+{
+    QString error;
+    if (!ShellIntegration::install(&error)) {
+        QMessageBox::warning(this, tr("Shell Integration"), error);
+        return;
+    }
+    QMessageBox::information(
+        this, tr("Shell Integration"),
+        tr("A \"Compare with DiffScope\" entry was added to the Explorer context menu."));
+}
+
+void MainWindow::removeShellIntegration()
+{
+    QString error;
+    if (!ShellIntegration::remove(&error)) {
+        QMessageBox::warning(this, tr("Shell Integration"), error);
+        return;
+    }
+    QMessageBox::information(this, tr("Shell Integration"),
+                             tr("The context menu entry was removed."));
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Escape) {
+        const int policy = Settings::instance().escPolicy();
+        if (policy == 0 || policy == 1) {
+            if (QMdiSubWindow* sub = m_mdi->activeSubWindow())
+                sub->close();
+            event->accept();
+            return;
+        }
+        if (policy == 2) {
+            event->accept();
+            return;
+        }
+    }
+    QMainWindow::keyPressEvent(event);
+}
+
+void MainWindow::showOptions()
+{
+    const TextEncoding oldEncoding = Settings::instance().fileEncoding();
+    OptionsDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const bool encodingChanged = Settings::instance().fileEncoding() != oldEncoding;
+    const QString theme = Settings::instance()
+                              .value(QStringLiteral("Appearance/Theme"),
+                                     QStringLiteral("light"))
+                              .toString();
+    setThemeMode(Theme::modeFromString(theme));
+
+    for (QMdiSubWindow* sub : m_mdi->subWindowList()) {
+        if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
+            file->setDiffOptions(Settings::instance().diffOptions());
+            file->applyEditorOptionsFromSettings();
+            if (encodingChanged)
+                file->reloadFromDisk();
+        } else if (auto* folder = qobject_cast<FolderCompareView*>(sub->widget())) {
+            folder->refresh();
+        }
+    }
+}
+
+void MainWindow::setThemeMode(ThemeMode mode)
+{
+    Theme::apply(*qApp, mode);
+    Settings::instance().setValue(QStringLiteral("Appearance/Theme"),
+                                  Theme::modeName(mode));
+    Settings::instance().sync();
+}
+
+void MainWindow::showAbout()
+{
+    QMessageBox::about(
+        this, tr("About DiffScope"),
+        tr("<h3>DiffScope</h3>")
+        + tr("<p>A cross-platform Qt reimplementation of WinMerge.</p>")
+        + tr("<p>Supports text, folder, table, image and binary comparison, plus three-way merge; "
+             "provides patches, reports, filters, plugins and multi-language syntax highlighting.</p>")
+        + tr("<p>License: GPL-2.0-or-later.</p>"));
+}
+
+void MainWindow::closeAllWindows()
+{
+    m_mdi->closeAllSubWindows();
+    updateWindowTitle();
+}
+
+void MainWindow::openProject()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open Project"), Settings::instance().lastDirectory(),
+        tr("DiffScope projects (*.qwmproj *.json);;All files (*)"));
+    if (!path.isEmpty())
+        openProjectFile(path);
+}
+
+void MainWindow::saveProject()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Save Project"), Settings::instance().lastDirectory(),
+        tr("DiffScope projects (*.qwmproj);;All files (*)"));
+    if (!path.isEmpty())
+        saveProjectFile(path);
+}
+
+void MainWindow::openProjectFile(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Failed to open project"),
+                             tr("Cannot read %1: %2").arg(path, file.errorString()));
+        return;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        QMessageBox::warning(this, tr("Failed to open project"),
+                             tr("Invalid project file format: %1").arg(parseError.errorString()));
+        return;
+    }
+
+    const QJsonObject object = document.object();
+    const QString mode = object.value(QStringLiteral("mode")).toString();
+    const QString left = object.value(QStringLiteral("left")).toString();
+    const QString right = object.value(QStringLiteral("right")).toString();
+
+    if (mode == QLatin1String("folder"))
+        openFolderCompare(left, right);
+    else if (mode == QLatin1String("image"))
+        openImageCompare(left, right);
+    else if (mode == QLatin1String("binary"))
+        openBinaryCompare(left, right);
+    else if (mode == QLatin1String("table"))
+        openTableCompare(left, right);
+    else
+        openFileCompare(left, right);
+
+    Settings::instance().addRecentProject(path);
+}
+
+void MainWindow::saveProjectFile(const QString& path)
+{
+    QString mode;
+    QString left;
+    QString right;
+
+    if (auto* folder = activeFolderView()) {
+        mode = QStringLiteral("folder");
+        left = folder->leftRoot();
+        right = folder->rightRoot();
+    } else if (auto* file = activeFileView()) {
+        mode = QStringLiteral("file");
+        left = file->leftPath();
+        right = file->rightPath();
+    } else if (auto* image = qobject_cast<ImageCompareView*>(activeView())) {
+        mode = QStringLiteral("image");
+        left = image->leftPath();
+        right = image->rightPath();
+    } else if (auto* binary = qobject_cast<BinaryCompareView*>(activeView())) {
+        mode = QStringLiteral("binary");
+        left = binary->leftPath();
+        right = binary->rightPath();
+    } else if (auto* table = qobject_cast<TableCompareView*>(activeView())) {
+        mode = QStringLiteral("table");
+        left = table->leftPath();
+        right = table->rightPath();
+    }
+
+    if (mode.isEmpty()) {
+        showStatus(tr("There is no comparison tab that can be saved as a project."));
+        return;
+    }
+
+    QJsonObject object;
+    object.insert(QStringLiteral("version"), 1);
+    object.insert(QStringLiteral("mode"), mode);
+    object.insert(QStringLiteral("left"), left);
+    object.insert(QStringLiteral("right"), right);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(QJsonDocument(object).toJson(QJsonDocument::Indented)) < 0
+        || !file.commit()) {
+        QMessageBox::warning(this, tr("Failed to save project"),
+                             tr("Cannot write %1: %2").arg(path, file.errorString()));
+        return;
+    }
+    Settings::instance().addRecentProject(path);
+    showStatus(tr("Project saved: %1").arg(path));
+}
+
+void MainWindow::handleCommandLine(const QStringList& arguments)
+{
+    QString projectPath;
+    QStringList positional;
+    bool folderFlag = false;
+    bool imageFlag = false;
+    bool binaryFlag = false;
+    bool tableFlag = false;
+    bool mergeFlag = false;
+
+    for (int i = 0; i < arguments.size(); ++i) {
+        const QString arg = arguments.at(i);
+        if (arg == QLatin1String("--project") && i + 1 < arguments.size()) {
+            projectPath = arguments.at(++i);
+        } else if (arg == QLatin1String("--folder") || arg == QLatin1String("--dir")) {
+            folderFlag = true;
+        } else if (arg == QLatin1String("--image")) {
+            imageFlag = true;
+        } else if (arg == QLatin1String("--binary")) {
+            binaryFlag = true;
+        } else if (arg == QLatin1String("--table") || arg == QLatin1String("--csv")) {
+            tableFlag = true;
+        } else if (arg == QLatin1String("--merge") || arg == QLatin1String("--three-way")) {
+            mergeFlag = true;
+        } else if (arg == QLatin1String("--ignore-case")) {
+            DiffEngine::Options options = Settings::instance().diffOptions();
+            options.ignoreCase = true;
+            Settings::instance().setDiffOptions(options);
+        } else if (arg == QLatin1String("--recursive")) {
+            Settings::instance().setFolderRecursive(true);
+        } else if (arg.startsWith(QLatin1String("--filter:"))) {
+            Settings::instance().setFolderFilter(arg.mid(9));
+        } else if (arg.startsWith(QLatin1Char('-'))) {
+            // 未知选项忽略，保持向后兼容。
+        } else {
+            positional.append(arg);
+        }
+    }
+
+    if (!projectPath.isEmpty()) {
+        openProjectFile(projectPath);
+        return;
+    }
+
+    if (mergeFlag && positional.size() >= 3) {
+        MergeDialog dialog(this);
+        QString error;
+        if (!dialog.openFiles(positional.at(0), positional.at(1), positional.at(2),
+                              &error)) {
+            QMessageBox::warning(this, tr("Three-way Merge"), error);
+            return;
+        }
+        dialog.exec();
+        return;
+    }
+
+    if (positional.size() >= 2) {
+        if (folderFlag)
+            openFolderCompare(positional.at(0), positional.at(1));
+        else if (imageFlag)
+            openImageCompare(positional.at(0), positional.at(1));
+        else if (binaryFlag)
+            openBinaryCompare(positional.at(0), positional.at(1));
+        else if (tableFlag)
+            openTableCompare(positional.at(0), positional.at(1));
+        else
+            dispatchPaths(positional.at(0), positional.at(1));
+        return;
+    }
+
+    if (positional.size() == 1)
+        openFileCompare(positional.at(0), QString());
+}
+
+void MainWindow::readSettings()
+{
+    Settings& settings = Settings::instance();
+    const QByteArray geometry = settings.windowGeometry();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
+    const QByteArray state = settings.windowState();
+    if (!state.isEmpty())
+        restoreState(state);
+}
+
+void MainWindow::writeSettings()
+{
+    Settings& settings = Settings::instance();
+    settings.setWindowGeometry(saveGeometry());
+    settings.setWindowState(saveState());
+    settings.sync();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    bool modified = false;
+    for (QMdiSubWindow* sub : m_mdi->subWindowList()) {
+        if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
+            if (file->isModified()) {
+                modified = true;
+                break;
+            }
+        }
+    }
+
+    if (modified && Settings::instance().confirmExit()) {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            this, tr("Quit DiffScope"),
+            tr("There are unsaved changes. Exit anyway?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            event->ignore();
+            return;
+        }
+    }
+
+    writeSettings();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (event->mimeData()->hasUrls())
+        event->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent* event)
+{
+    QStringList paths;
+    const QList<QUrl> urls = event->mimeData()->urls();
+    for (const QUrl& url : urls) {
+        if (url.isLocalFile())
+            paths.append(url.toLocalFile());
+    }
+    if (paths.size() >= 2)
+        dispatchPaths(paths.at(0), paths.at(1));
+    else if (paths.size() == 1)
+        openFileCompare(paths.at(0), QString());
+    event->acceptProposedAction();
+}
+
+} // namespace qwm
