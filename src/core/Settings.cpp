@@ -346,7 +346,7 @@ int Settings::folderMatchScope() const
 void Settings::setFolderMatchScope(int scope)
 {
     settings()->setValue(key(QStringLiteral("Folder"), QStringLiteral("MatchScope")),
-                         qBound(0, scope, 2));
+                         qBound(0, scope, 3));
 }
 
 QString Settings::lastFolderCompareLeft() const

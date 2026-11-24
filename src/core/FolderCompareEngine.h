@@ -23,12 +23,14 @@ enum class CompareMethod {
     Existence      // 仅存在性
 };
 
-// 参与比较的文件范围：All = 两侧并集；LeftSide = 仅左侧存在的路径；
-// RightSide = 仅右侧存在的路径（公共文件在单侧模式下仍然保留）。
+// 文件匹配方案：Both = 两侧都存在的文件；LeftSide = 仅左侧独有的文件；
+// RightSide = 仅右侧独有的文件；All = 两侧全部文件。
+// 目录条目始终按其在两侧的存在情况参与过滤，空目录最后统一剪枝。
 enum class MatchScope {
-    All,
+    Both,
     LeftSide,
-    RightSide
+    RightSide,
+    All
 };
 
 struct FolderCompareOptions {
@@ -37,7 +39,7 @@ struct FolderCompareOptions {
     bool followLinks = false;
     bool compareTimestamps = true;
     CompareMethod method = CompareMethod::Fast;
-    MatchScope matchScope = MatchScope::All;
+    MatchScope matchScope = MatchScope::Both;
     FileFilter filter;
     QStringList excludedDirectories;
     DiffEngine::Options textOptions;

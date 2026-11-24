@@ -139,6 +139,9 @@ endif()
 if(MSVC)
     # 源码与注释均为 UTF-8，避免中文在 MSVC 下被误判。
     target_compile_options(diffscope PRIVATE /utf-8)
+elseif(MINGW)
+    # MinGW g++ 在中文 locale 下可能按本地代码页解析，显式声明 UTF-8 输入。
+    target_compile_options(diffscope PRIVATE -finput-charset=UTF-8)
 endif()
 
 if(WIN32)

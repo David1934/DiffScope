@@ -8,8 +8,8 @@
 | 技术栈 | C++17、Qt 6.2+、CMake / qmake |
 | 支持平台 | Windows、Linux、macOS |
 | 许可证 | GPL-2.0-or-later |
-| 记录区间 | 2026-11-21 至 2026-11-23 |
-| 开发阶段 | 32 个请求/阶段 |
+| 记录区间 | 2026-11-21 至 2026-11-24 |
+| 开发阶段 | 34 个请求/阶段 |
 | 截图素材 | 27 张现场/参考截图（已归档到 `docs/assets/development-history/`） |
 
 ## 阅读说明
@@ -53,6 +53,8 @@
 - [30. 项目正式更名为 DiffScope](#s30)
 - [31. 整理完整开发历史文档](#s31)
 - [32. 四项体验改进：增量显示、匹配范围、箭头修复与任务栏图标](#s32)
+- [33. 匹配方案调整为 Both/Only Left/Only Right/All（缺省 Both）](#s33)
+- [34. EOL 忽略失效排查：BOM 检测的 NUL 截断 bug](#s34)
 
 ---
 
@@ -989,6 +991,88 @@
 
 ---
 
+<a id="s33"></a>
+
+## 33. 匹配方案调整为 Both/Only Left/Only Right/All（缺省 Both）
+
+**时间**：2026-11-24
+
+### 用户请求
+
+*请求要点（会话记忆整理）*
+
+> 文件夹比较的文件匹配方案改为 Both / Only Left / Only Right / All 四个选项，缺省选 Both（只比较两侧都存在的文件）。
+
+### 助手处理
+
+- `MatchScope` 枚举调整为 `Both / LeftSide / RightSide / All` 四值，`FolderCompareOptions::matchScope` 缺省值由 `All` 改为 `Both`，与下拉框索引 0 对齐。
+- FolderCompareDialog 的 Match files 下拉框改为 `Both`、`Only Left`、`Only Right`、`All` 四项，回填用 `qBound(0, ..., 3)` 防止索引越界；设置项 `Folder/MatchScope` 沿用 0–3 索引持久化。
+- `scopeKeepsItem()` 按新语义过滤：Both 仅保留两侧共有条目，LeftSide/RightSide 仅保留对应单侧条目，All 全部保留；公共文件在任何模式下都参与比较，空目录仍由 `pruneEmptyDirectories()` 统一剪枝；三目录模式不受影响。
+- zh_CN/zh_TW 翻译同步更新，两份 .ts 各 534 条消息，XML 校验通过；`docs/04-folder-compare.md` 同步新语义。
+
+> **结果**：匹配方案四选一、缺省 Both；静态复核 compare3 三目录路径与剪枝逻辑无回归，本机无 Qt 工具链，未编译验证。
+
+---
+
+<a id="s34"></a>
+
+## 34. EOL 忽略失效排查：BOM 检测的 NUL 截断 bug
+
+**时间**：2026-11-24
+
+### 用户请求
+
+*请求要点（会话记忆整理）*
+
+> 选项里的 Ignore EOL differences / Ignore missing EOL 不生效：两个只有行尾符不同的文件（如 Makefile，188 字节全 LF 对 195 字节全 CRLF）仍显示 Different。
+
+### 助手处理
+
+**（1）静态复核 EOL 链路——业务逻辑本身无误**
+
+- 复核 `FolderCompareEngine::compareFiles`：开启任一忽略项时 `textMayNormalize=true`，大小不同不再直接判 Different；非二进制文件走 decode → splitLines → diffLines，差异块数为 0 即判 Same。
+- 复核 `TextDocument::splitLines` 与 `DiffEngine::diffLines`：CRLF 的 `\r` 收入 TextLine.eol 而非行文本；ignoreEol 开启时 eol 不参与行 key 构造。链路逻辑正确，问题出在更上游。
+
+**（2）插桩诊断，用运行时证据定位**
+
+- 在 FolderCompareEngine 临时加入分阶段探针日志（选项快照、原始字节 LF/CR 计数、探测编码、解码后换行符计数、splitLines 行数、最终判定），输出到部署目录的 diffscope_cmp.log。
+
+**（3）VM 编译事故与工程字符集加固**
+
+- 用户在 VMware 内构建时遇到 g++ 报 `null character(s) ignored` 与 end of input。本地源码字节级核查无 NUL、无 BOM、括号平衡，判定为文件在拷贝/保存环节被转成 UTF-16；改用 zip 打包或共享文件夹复制后解决。
+- 工程加固：diffscope.pro 的 win32-g++ 分支与 CMakeLists.txt 的 MinGW 分支增加 `-finput-charset=UTF-8`（MSVC 分支原有 `/utf-8`），显式声明源文件输入字符集。
+
+**（4）日志锁定根因：所有文件被误判为 UTF-32 BE**
+
+- 真实 Makefile 的探针输出：原始字节 `LF=7 CR=0 bytes=188` 正常，但 `enc=UTF-32 BE bom=1`；解码后 `len=92 LF=0 CR=0`——换行符全部丢失；`splitLines L=1 R=1`，每个文件只剩 1 行，两个大字符串必然不同 → blocks=1 → 永远 Different。
+- 此前 227 个正确显示 Same 的文件，是被更前面的字节全等判断（`leftData == rightData`）提前拦截，根本没走到编码检测。
+
+**（5）根因：含 NUL 的 C 字符串字面量被截断**
+
+- TextDocument.cpp 的 BOM 检测写成 `data.startsWith("\x00\x00\xFE\xFF")`。该字面量是 `const char*`，首字节即 NUL；`QByteArray::startsWith(const char*)` 按 NUL 结尾的 C 字符串解析，得到空前缀，而 `startsWith("")` 对任意数据恒为 true——于是所有文件都命中第一个分支，被误判成 UTF-32 BE 带 BOM，decodeUtf32 按 4 字节一组乱解，换行符尽数丢失。
+
+**（6）修复：显式长度的 BOM 常量**
+
+- 在匿名命名空间顶部定义五个带显式长度的常量，如 `const QByteArray kUtf32BeBom("\x00\x00\xFE\xFF", 4);`，替换 looksBinary、detectEncoding、decode、encode 中全部 BOM 字面量；decode 剥离 BOM 时统一改用常量的 `.size()`，杜绝 NUL 截断。
+- 全树检索确认含 NUL 的 startsWith 写法仅此一处，修复后无残留。
+
+**（7）验证与诊断代码清理**
+
+- 本机无 Qt 工具链，用 Python 对真实 Makefile 做端到端模拟：旧逻辑复现 UTF-32 误判 → 1 行 → Different；修复后正确识别 UTF-8 → 7 行 → 0 差异块 → Same。
+- 移除 FolderCompareEngine 中全部探针与临时 include，恢复整洁，EOL 业务逻辑原样保留。
+
+**（8）一次“问题仍在”的波折：陈旧 exe**
+
+- 用户首次重测后反馈问题仍在。新日志症状与修复前完全一致，且仍含已删除的 probe 输出；时间戳显示 exe 构建于 15:40，而修复源码落盘于 15:47——运行的是修复前的旧构建。指导用户全量重传源码、删除 build 目录干净重建并重新部署。
+
+**收尾**
+
+- 干净重建后重跑同一对目录：仅行尾不同的 Makefile 等文件正确显示 Same，真实内容差异（左右行数本身不同的 .c 文件）仍如实报 Different，28 个差异项下降到只剩真实差异。
+
+> **结果**：EOL 忽略失效问题闭环。根因是 BOM 字面量 NUL 截断导致编码探测恒真，而非 EOL 比较逻辑本身；修复经 Python 模拟与用户实机构建双重验证。沉淀经验：含嵌入 NUL 的字节序列必须用 `QByteArray(ptr, length)` 显式长度构造，不能依赖 C 字符串语义。
+
+---
+
 ## 结语
 
-三天时间内，项目从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的 DiffScope，完成了正式更名，并在更名后补齐了增量比较、匹配范围、差异块复制修复与 Windows 图标等体验细节。所有阶段都在没有 Qt 工具链的条件下完成静态验证，后续应在 Qt 6.2+ 环境中统一构建并回归测试。
+四天时间内，项目从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的 DiffScope，完成了正式更名，并在更名后补齐了增量比较、匹配范围（Both/Only Left/Only Right/All）、差异块复制修复、Windows 图标，以及行尾符忽略链路的关键缺陷修复。多数阶段在没有 Qt 工具链的条件下完成静态验证与 Python 模拟，最终由用户在 Qt 6.2+ 环境干净构建并实测通过；后续新增改动仍应坚持统一构建与回归测试。

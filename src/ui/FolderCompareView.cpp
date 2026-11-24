@@ -343,7 +343,7 @@ FolderCompareOptions FolderCompareView::buildOptions() const
                                             !settings.folderIgnoreCase());
     options.excludedDirectories = settings.folderExcludedDirectories();
     options.matchScope = static_cast<MatchScope>(
-        qBound(0, settings.folderMatchScope(), 2));
+        qBound(0, settings.folderMatchScope(), 3));
     options.textOptions = settings.diffOptions();
 
     const FolderExtraOptions extra = settings.folderExtraOptions();

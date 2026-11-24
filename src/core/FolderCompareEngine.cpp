@@ -126,14 +126,23 @@ QString contentKey(const QString& path, qint64 size)
 // 增量回调的批次大小：每定稿这么多条目向 UI 投递一次。
 constexpr int kFolderBatchSize = 100;
 
-// 按匹配范围判断条目是否保留：LeftSide 仅保留左侧存在的路径，
-// RightSide 仅保留右侧存在的路径；公共条目在两种单侧模式下都保留。
+// 按匹配方案判断条目是否保留：
+//   Both      仅两侧都存在的条目；
+//   LeftSide  仅左侧独有的条目；
+//   RightSide 仅右侧独有的条目；
+//   All       两侧全部条目。
 bool scopeKeepsItem(const FolderCompareOptions& options, bool hasLeft, bool hasRight)
 {
-    if (options.matchScope == MatchScope::LeftSide)
-        return hasLeft;
-    if (options.matchScope == MatchScope::RightSide)
-        return hasRight;
+    switch (options.matchScope) {
+    case MatchScope::Both:
+        return hasLeft && hasRight;
+    case MatchScope::LeftSide:
+        return hasLeft && !hasRight;
+    case MatchScope::RightSide:
+        return hasRight && !hasLeft;
+    case MatchScope::All:
+        break;
+    }
     return true;
 }
 
@@ -248,19 +257,33 @@ DiffType FolderCompareEngine::compareFiles(const QString& leftPath,
     if (options.method == CompareMethod::TimeAndSize)
         return (sizeEqual && timeEqual) ? DiffType::Same : DiffType::Different;
 
-    if (!sizeEqual)
+    // 启用了任何可能改变字节量的忽略项（大小写、空白、空行、行尾符、
+    // 末尾换行、注释）时，大小不同并不代表内容不同，必须继续按内容确认；
+    // 否则“仅末尾换行不同”会在大小检查处被直接判为不同。
+    // 仅检查大小/时间/存在性的模式不读取内容，保持原有快速行为。
+    const bool readsContent = options.method == CompareMethod::Fast
+        || options.method == CompareMethod::Content
+        || options.method == CompareMethod::ContentText;
+    const bool textMayNormalize = readsContent
+        && (options.textOptions.ignoreCase
+            || options.textOptions.whitespace != DiffEngine::Whitespace::Compare
+            || options.textOptions.ignoreBlankLines
+            || options.textOptions.ignoreEol
+            || options.textOptions.ignoreMissingEol
+            || options.textOptions.ignoreComments);
+    if (!sizeEqual && !textMayNormalize)
         return DiffType::Different;
 
     if (options.method == CompareMethod::Fast) {
-        if (!options.compareTimestamps || timeEqual)
+        if (sizeEqual && (!options.compareTimestamps || timeEqual))
             return DiffType::Same;
-        // 时间不同，但仍按内容确认一次，避免误报。
+        // 大小或时间不同，但仍按内容确认一次，避免误报。
     }
 
     // 超过阈值时不做文本对齐，直接按字节判断，避免占用过多内存。
     const qint64 bigFileLimit = qint64(qMax(0, options.bigFileThresholdMB)) * 1024 * 1024;
-    if (options.method == CompareMethod::ContentText && bigFileLimit > 0
-        && leftSize > bigFileLimit) {
+    if ((options.method == CompareMethod::ContentText || textMayNormalize)
+        && bigFileLimit > 0 && leftSize > bigFileLimit) {
         QFile leftFile(leftPath);
         QFile rightFile(rightPath);
         if (!leftFile.open(QIODevice::ReadOnly) || !rightFile.open(QIODevice::ReadOnly))
@@ -279,19 +302,20 @@ DiffType FolderCompareEngine::compareFiles(const QString& leftPath,
     if (leftData == rightData)
         return DiffType::Same;
 
-    if (options.method == CompareMethod::ContentText) {
-        bool bom = false;
-        const QString leftText = TextDocument::decode(leftData, TextDocument::detectEncoding(leftData, &bom));
-        const QString rightText = TextDocument::decode(rightData, TextDocument::detectEncoding(rightData, &bom));
-        const QVector<DiffBlock> blocks = DiffEngine::diffLines(
-            TextDocument::splitLines(leftText),
-            TextDocument::splitLines(rightText),
-            options.textOptions);
-        return DiffEngine::diffBlockCount(blocks) == 0 ? DiffType::Same : DiffType::Different;
+    const bool binary = TextDocument::looksBinary(leftData)
+        || TextDocument::looksBinary(rightData);
+    if (options.method == CompareMethod::ContentText || (textMayNormalize && !binary)) {
+        const QString leftText =
+            TextDocument::decode(leftData, TextDocument::detectEncoding(leftData));
+        const QString rightText =
+            TextDocument::decode(rightData, TextDocument::detectEncoding(rightData));
+        const auto leftLines = TextDocument::splitLines(leftText);
+        const auto rightLines = TextDocument::splitLines(rightText);
+        const QVector<DiffBlock> blocks =
+            DiffEngine::diffLines(leftLines, rightLines, options.textOptions);
+        const int blockCount = DiffEngine::diffBlockCount(blocks);
+        return blockCount == 0 ? DiffType::Same : DiffType::Different;
     }
-
-    if (TextDocument::looksBinary(leftData) || TextDocument::looksBinary(rightData))
-        return DiffType::Different;
 
     return DiffType::Different;
 }

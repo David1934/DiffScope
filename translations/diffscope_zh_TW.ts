@@ -2489,6 +2489,11 @@
     </message>
     <message>
         <location filename="../src/ui/FolderCompareDialog.cpp"/>
+        <source>Both</source>
+        <translation>兩側都有</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareDialog.cpp"/>
         <source>Only Left</source>
         <translation>僅左側</translation>
     </message>

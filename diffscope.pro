@@ -127,6 +127,13 @@ win32 {
     RC_FILE = resources/diffscope.rc
 }
 
+# 源文件统一为 UTF-8（无 BOM）。显式指定输入字符集，避免在中文 locale 下
+# MinGW g++ 按本地代码页（GBK）误解析，也让编译结果与系统区域设置解耦。
+win32-g++ {
+    QMAKE_CXXFLAGS += -finput-charset=UTF-8
+    QMAKE_CFLAGS   += -finput-charset=UTF-8
+}
+
 macx {
     # 使用 Qt 默认 Info.plist；如需自定义可设置 QMAKE_INFO_PLIST。
     TARGET = DiffScope

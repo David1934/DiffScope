@@ -11,6 +11,15 @@
 namespace qwm {
 namespace {
 
+// BOM 常量必须用“指针 + 显式长度”构造。若把以 \x00 开头的 C 字符串字面量
+// 直接传给 QByteArray::startsWith(const char*)，对端会按 NUL 结尾解析成空串，
+// 使 startsWith 对任意数据恒为真，从而把所有文件误判为 UTF-32 BE。
+const QByteArray kUtf32BeBom("\x00\x00\xFE\xFF", 4);
+const QByteArray kUtf32LeBom("\xFF\xFE\x00\x00", 4);
+const QByteArray kUtf8Bom("\xEF\xBB\xBF", 3);
+const QByteArray kUtf16LeBom("\xFF\xFE", 2);
+const QByteArray kUtf16BeBom("\xFE\xFF", 2);
+
 bool isValidUtf8(const QByteArray& data)
 {
     int i = 0;
@@ -384,8 +393,9 @@ QString TextDocument::joinLines(const QVector<TextLine>& lines,
 
 bool TextDocument::looksBinary(const QByteArray& data)
 {
-    if (data.startsWith("\xEF\xBB\xBF") || data.startsWith("\xFF\xFE")
-        || data.startsWith("\xFE\xFF") || data.startsWith("\x00\x00\xFE\xFF")) {
+    if (data.startsWith(kUtf8Bom) || data.startsWith(kUtf16LeBom)
+        || data.startsWith(kUtf16BeBom) || data.startsWith(kUtf32BeBom)
+        || data.startsWith(kUtf32LeBom)) {
         return false;
     }
 
@@ -406,27 +416,27 @@ TextEncoding TextDocument::detectEncoding(const QByteArray& data, bool* hasBom)
     if (hasBom)
         *hasBom = false;
 
-    if (data.startsWith("\x00\x00\xFE\xFF")) {
+    if (data.startsWith(kUtf32BeBom)) {
         if (hasBom)
             *hasBom = true;
         return TextEncoding::Utf32BE;
     }
-    if (data.startsWith("\xFF\xFE\x00\x00")) {
+    if (data.startsWith(kUtf32LeBom)) {
         if (hasBom)
             *hasBom = true;
         return TextEncoding::Utf32LE;
     }
-    if (data.startsWith("\xEF\xBB\xBF")) {
+    if (data.startsWith(kUtf8Bom)) {
         if (hasBom)
             *hasBom = true;
         return TextEncoding::Utf8Bom;
     }
-    if (data.startsWith("\xFF\xFE")) {
+    if (data.startsWith(kUtf16LeBom)) {
         if (hasBom)
             *hasBom = true;
         return TextEncoding::Utf16LE;
     }
-    if (data.startsWith("\xFE\xFF")) {
+    if (data.startsWith(kUtf16BeBom)) {
         if (hasBom)
             *hasBom = true;
         return TextEncoding::Utf16BE;
@@ -473,24 +483,24 @@ QString TextDocument::decode(const QByteArray& data, TextEncoding encoding)
     case TextEncoding::Gb18030:
         break;
     case TextEncoding::Utf8Bom:
-        if (payload.startsWith("\xEF\xBB\xBF"))
-            payload = payload.mid(3);
+        if (payload.startsWith(kUtf8Bom))
+            payload = payload.mid(kUtf8Bom.size());
         break;
     case TextEncoding::Utf16LE:
-        if (payload.startsWith("\xFF\xFE"))
-            payload = payload.mid(2);
+        if (payload.startsWith(kUtf16LeBom))
+            payload = payload.mid(kUtf16LeBom.size());
         break;
     case TextEncoding::Utf16BE:
-        if (payload.startsWith("\xFE\xFF"))
-            payload = payload.mid(2);
+        if (payload.startsWith(kUtf16BeBom))
+            payload = payload.mid(kUtf16BeBom.size());
         break;
     case TextEncoding::Utf32LE:
-        if (payload.startsWith("\xFF\xFE\x00\x00"))
-            payload = payload.mid(4);
+        if (payload.startsWith(kUtf32LeBom))
+            payload = payload.mid(kUtf32LeBom.size());
         break;
     case TextEncoding::Utf32BE:
-        if (payload.startsWith("\x00\x00\xFE\xFF"))
-            payload = payload.mid(4);
+        if (payload.startsWith(kUtf32BeBom))
+            payload = payload.mid(kUtf32BeBom.size());
         break;
     }
 
@@ -523,15 +533,15 @@ QByteArray TextDocument::encode(const QString& text, TextEncoding encoding)
 {
     switch (encoding) {
     case TextEncoding::Utf8Bom:
-        return QByteArray("\xEF\xBB\xBF") + text.toUtf8();
+        return kUtf8Bom + text.toUtf8();
     case TextEncoding::Utf16LE:
-        return QByteArray("\xFF\xFE") + encodeUtf16(text, true);
+        return kUtf16LeBom + encodeUtf16(text, true);
     case TextEncoding::Utf16BE:
-        return QByteArray("\xFE\xFF") + encodeUtf16(text, false);
+        return kUtf16BeBom + encodeUtf16(text, false);
     case TextEncoding::Utf32LE:
-        return QByteArray("\xFF\xFE\x00\x00") + encodeUtf32(text, true);
+        return kUtf32LeBom + encodeUtf32(text, true);
     case TextEncoding::Utf32BE:
-        return QByteArray("\x00\x00\xFE\xFF") + encodeUtf32(text, false);
+        return kUtf32BeBom + encodeUtf32(text, false);
     case TextEncoding::Latin1:
         return text.toLatin1();
     case TextEncoding::Gb18030: {

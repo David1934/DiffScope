@@ -61,14 +61,16 @@ void FolderCompareDialog::buildUi()
     m_recursive = new QCheckBox(tr("Include subdirectories"), foldersGroup);
     foldersForm->addRow(QString(), m_recursive);
 
-    // 文件匹配范围：All 为两侧并集；Only Left/Only Right 只保留对应一侧存在的路径。
+    // 文件匹配方案：Both 仅两侧都有的文件（缺省）；Only Left/Only Right
+    // 仅对应一侧独有的文件；All 为两侧全部文件。
     auto* matchRow = new QWidget(foldersGroup);
     auto* matchLayout = new QHBoxLayout(matchRow);
     matchLayout->setContentsMargins(0, 0, 0, 0);
     m_matchScope = new QComboBox(matchRow);
-    m_matchScope->addItem(tr("All"));
+    m_matchScope->addItem(tr("Both"));
     m_matchScope->addItem(tr("Only Left"));
     m_matchScope->addItem(tr("Only Right"));
+    m_matchScope->addItem(tr("All"));
     m_matchScope->setToolTip(tr("Choose which files participate in the comparison."));
     matchLayout->addWidget(m_matchScope);
     matchLayout->addStretch(1);
@@ -121,7 +123,7 @@ void FolderCompareDialog::loadFromSettings()
     m_leftEdit->setText(settings.lastFolderCompareLeft());
     m_rightEdit->setText(settings.lastFolderCompareRight());
     m_recursive->setChecked(settings.folderRecursive());
-    m_matchScope->setCurrentIndex(qBound(0, settings.folderMatchScope(), 2));
+    m_matchScope->setCurrentIndex(qBound(0, settings.folderMatchScope(), 3));
     for (const QString& name : settings.folderExcludedDirectories())
         m_excludedList->addItem(name);
 }

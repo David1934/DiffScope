@@ -48,11 +48,12 @@ enum class CompareMethod {
     Existence       // 仅检查是否存在
 };
 
-// 文件匹配范围（对应对话框 Match files 下拉框）。
+// 文件匹配方案（对应对话框 Match files 下拉框）。
 enum class MatchScope {
-    All,        // 两侧并集
-    LeftSide,   // 仅保留左侧存在的路径（公共项仍保留）
-    RightSide   // 仅保留右侧存在的路径
+    Both,       // 仅两侧都存在的文件（缺省）
+    LeftSide,   // 仅左侧独有的文件
+    RightSide,  // 仅右侧独有的文件
+    All         // 两侧全部文件
 };
 
 struct FolderCompareOptions {
@@ -63,7 +64,7 @@ struct FolderCompareOptions {
     CompareMethod method = CompareMethod::Fast;
     FileFilter filter;
     QStringList excludedDirectories;
-    MatchScope matchScope = MatchScope::All;
+    MatchScope matchScope = MatchScope::Both;
     DiffEngine::Options textOptions;
 
     // 补充选项（Settings::FolderExtraOptions）
@@ -114,6 +115,10 @@ struct FolderCompareItem {
 时间比较统一走 `timesEqual()`，允许 `timestampToleranceSec` 秒误差（FAT/exFAT
 常见 2 秒粒度）。超过 `bigFileThresholdMB` 的文件在文本模式下回退为字节比较。
 
+启用“忽略大小写/空白/空行/EOL/末尾换行/注释”等文本忽略项后，大小不同也
+不再直接判不同：`Fast`/`Content` 会继续读取内容并按文本行确认，因此仅末尾
+换行不同、CRLF↔LF 等差异会被判为 `Same`，从而被“仅显示差异”过滤掉。
+
 类型判定顺序：任一侧缺失 → `LeftOnly`/`RightOnly`；内容相同 → `Same`；
 否则 → `Different`。目录在两路比较中为 `Same`（仅两侧都存在时）。
 
@@ -139,14 +144,14 @@ struct FolderCompareItem {
 
 - 左侧/右侧文件夹输入框与“浏览...”按钮（选择后立即校验目录存在）；
 - “包含子目录”复选框；
-- “匹配文件”下拉框：`All`（两侧并集）/ `Only Left`（仅左侧存在的路径）/
-  `Only Right`（仅右侧存在的路径）；公共文件在三种模式下都参与比较，
-  单侧模式下不含任何保留文件的空目录会被剪枝；
+- “匹配文件”下拉框：`Both`（两侧都有，缺省）/ `Only Left`（仅左侧独有）/
+  `Only Right`（仅右侧独有）/ `All`（两侧全部）；不含任何保留文件的
+  空目录会被剪枝；
 - “排除目录”列表：输入目录名（如 `.git`、`node_modules`）后点“添加”，
   支持用逗号/分号一次输入多个；可多选删除。
 
 点击“比较”后，递归开关、匹配范围与排除列表分别写入设置
-`Folder/Recursive`、`Folder/MatchScope`（0/1/2）与
+`Folder/Recursive`、`Folder/MatchScope`（0/1/2/3）与
 `Folder/ExcludedDirectories`，随后交给
 `FolderCompareView` 使用。排除项按目录名匹配（不区分大小写），
 作用于两侧目录树的任意层级。每次成功发起比较还会把左右目录写入
