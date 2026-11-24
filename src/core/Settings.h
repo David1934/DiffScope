@@ -164,6 +164,9 @@ public:
     void setFolderFilter(const QString& filter);
     QStringList folderExcludedDirectories() const;
     void setFolderExcludedDirectories(const QStringList& names);
+    // 文件夹比较的文件匹配范围：0 全部，1 仅左侧，2 仅右侧。
+    int folderMatchScope() const;
+    void setFolderMatchScope(int scope);
 
     // 上一次“比较文件夹”使用的左右目录，用于下次打开对话框时回填。
     QString lastFolderCompareLeft() const;

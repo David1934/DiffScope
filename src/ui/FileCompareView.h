@@ -104,6 +104,9 @@ private:
     void applyEdit(bool leftSide);
     void navigateToBlock(int blockIndex);
     int blockIndexForDisplayLine(int displayLine) const;
+    // 解析整块复制的目标差异块：优先光标所在块，其次当前差异块，
+    // 最后回退到第一个差异块（光标停在相同行时箭头按钮仍可用）。
+    int targetDiffBlock(DiffPane* pane) const;
     int displayLineForRealLine(int realLine) const;
     int realLineForDisplayLine(int displayLine, bool leftSide) const;
     int realInsertIndexForDisplayLine(int displayLine, bool leftSide) const;

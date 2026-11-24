@@ -548,6 +548,24 @@ int FileCompareView::blockIndexForDisplayLine(int displayLine) const
     return -1;
 }
 
+int FileCompareView::targetDiffBlock(DiffPane* pane) const
+{
+    // 1) 光标正位于某个差异块内时，直接操作该块。
+    const int atCursor = blockIndexForDisplayLine(pane->textCursor().blockNumber());
+    if (atCursor >= 0 && !m_blocks.at(atCursor).equal)
+        return atCursor;
+
+    // 2) 光标在相同行上时，沿用最近一次导航/点击确定的当前差异块。
+    if (m_currentDiffIndex >= 0 && m_currentDiffIndex < m_blocks.size()
+        && !m_blocks.at(m_currentDiffIndex).equal) {
+        return m_currentDiffIndex;
+    }
+
+    // 3) 尚无当前差异块（例如刚打开文件）：回退到第一个差异块，
+    //    与 WinMerge 的 Current Difference 行为保持一致。
+    return DiffEngine::firstDiffBlock(m_blocks);
+}
+
 int FileCompareView::displayLineForRealLine(int realLine) const
 {
     if (realLine < 0)
@@ -677,12 +695,14 @@ void FileCompareView::goToLastDiff()
 
 void FileCompareView::copyLeftToRight()
 {
-    const int line = m_leftPane->textCursor().blockNumber();
-    const int index = blockIndexForDisplayLine(line);
-    if (index < 0 || m_blocks.at(index).equal) {
-        emit statusMessage(tr("There is no difference block to copy at the cursor."));
+    // 光标不在差异块时回退到当前/第一个差异块，避免按钮看似“没有反应”。
+    const int index = targetDiffBlock(m_leftPane);
+    if (index < 0) {
+        emit statusMessage(tr("There are no differences to copy."));
         return;
     }
+    // 先把视图定位到目标差异块，复制后用户能直接看到变化。
+    navigateToBlock(index);
     const DiffBlock& block = m_blocks.at(index);
     const QStringList source = m_leftLines.mid(block.leftStart, block.leftCount);
     m_rightLines = replaceRange(m_rightLines, block.rightStart, block.rightCount,
@@ -694,12 +714,12 @@ void FileCompareView::copyLeftToRight()
 
 void FileCompareView::copyRightToLeft()
 {
-    const int line = m_rightPane->textCursor().blockNumber();
-    const int index = blockIndexForDisplayLine(line);
-    if (index < 0 || m_blocks.at(index).equal) {
-        emit statusMessage(tr("There is no difference block to copy at the cursor."));
+    const int index = targetDiffBlock(m_rightPane);
+    if (index < 0) {
+        emit statusMessage(tr("There are no differences to copy."));
         return;
     }
+    navigateToBlock(index);
     const DiffBlock& block = m_blocks.at(index);
     const QStringList source = m_rightLines.mid(block.rightStart, block.rightCount);
     m_leftLines = replaceRange(m_leftLines, block.leftStart, block.leftCount, source);

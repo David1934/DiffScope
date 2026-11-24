@@ -9,6 +9,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 namespace qwm {
 
 enum class CompareMethod {
@@ -21,12 +23,21 @@ enum class CompareMethod {
     Existence      // 仅存在性
 };
 
+// 参与比较的文件范围：All = 两侧并集；LeftSide = 仅左侧存在的路径；
+// RightSide = 仅右侧存在的路径（公共文件在单侧模式下仍然保留）。
+enum class MatchScope {
+    All,
+    LeftSide,
+    RightSide
+};
+
 struct FolderCompareOptions {
     bool recursive = true;
     bool includeHidden = false;
     bool followLinks = false;
     bool compareTimestamps = true;
     CompareMethod method = CompareMethod::Fast;
+    MatchScope matchScope = MatchScope::All;
     FileFilter filter;
     QStringList excludedDirectories;
     DiffEngine::Options textOptions;
@@ -58,6 +69,14 @@ struct FolderCompareItem {
     QString renamedFrom;
 };
 
+// 进度回调：scanned/total 为已定稿条目数与总条目数；
+// 收到 (0, 0) 表示仍在扫描目录、总量未知，UI 可显示忙碌动画。
+using FolderProgressCallback = std::function<void(int scanned, int total)>;
+
+// 增量批次回调：每定稿一批条目即投递一次，供 UI 增量刷新树状列表。
+using FolderBatchCallback =
+    std::function<void(const QVector<FolderCompareItem>& batch)>;
+
 // 文件夹比较引擎（同步执行，UI 可放入工作线程）。
 class FolderCompareEngine
 {
@@ -65,13 +84,17 @@ public:
     static QVector<FolderCompareItem> compare(const QString& leftDir,
                                               const QString& rightDir,
                                               const FolderCompareOptions& options,
-                                              bool* aborted = nullptr);
+                                              bool* aborted = nullptr,
+                                              FolderProgressCallback progress = {},
+                                              FolderBatchCallback batchReady = {});
 
     static QVector<FolderCompareItem> compare3(const QString& leftDir,
                                                const QString& middleDir,
                                                const QString& rightDir,
                                                const FolderCompareOptions& options,
-                                               bool* aborted = nullptr);
+                                               bool* aborted = nullptr,
+                                               FolderProgressCallback progress = {},
+                                               FolderBatchCallback batchReady = {});
 
     // 单文件/目录比较，供文本视图与文件夹视图共用。
     static DiffType compareFiles(const QString& leftPath,

@@ -123,6 +123,8 @@ CONFIG(debug, debug|release) {
 win32 {
     # 无控制台窗口；如需查看 qDebug 输出可注释掉下面一行。
     CONFIG += windows
+    # 嵌入应用图标等 Windows 资源（任务栏/资源管理器图标）。
+    RC_FILE = resources/diffscope.rc
 }
 
 macx {

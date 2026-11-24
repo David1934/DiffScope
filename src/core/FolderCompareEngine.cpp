@@ -13,6 +13,8 @@
 #include <QStringList>
 #include <QtConcurrent/QtConcurrentMap>
 
+#include <utility>
+
 namespace qwm {
 
 namespace {
@@ -119,6 +121,47 @@ QString contentKey(const QString& path, qint64 size)
     const QByteArray head = file.read(1024 * 1024);
     const QByteArray digest = QCryptographicHash::hash(head, QCryptographicHash::Sha1);
     return QStringLiteral("%1:%2").arg(size).arg(QString::fromLatin1(digest.toHex()));
+}
+
+// 增量回调的批次大小：每定稿这么多条目向 UI 投递一次。
+constexpr int kFolderBatchSize = 100;
+
+// 按匹配范围判断条目是否保留：LeftSide 仅保留左侧存在的路径，
+// RightSide 仅保留右侧存在的路径；公共条目在两种单侧模式下都保留。
+bool scopeKeepsItem(const FolderCompareOptions& options, bool hasLeft, bool hasRight)
+{
+    if (options.matchScope == MatchScope::LeftSide)
+        return hasLeft;
+    if (options.matchScope == MatchScope::RightSide)
+        return hasRight;
+    return true;
+}
+
+// 剪枝：移除其下不再包含任何保留文件的目录，避免单侧模式下出现空目录。
+void pruneEmptyDirectories(QVector<FolderCompareItem>& items)
+{
+    QSet<QString> keptDirs;
+    for (const FolderCompareItem& item : items) {
+        if (item.isDirectory)
+            continue;
+        int slash = item.relativePath.lastIndexOf(QLatin1Char('/'));
+        QString parent = slash < 0 ? QString() : item.relativePath.left(slash);
+        while (!parent.isEmpty()) {
+            if (keptDirs.contains(parent))
+                break;   // 该祖先目录已登记，无需继续向上。
+            keptDirs.insert(parent);
+            slash = parent.lastIndexOf(QLatin1Char('/'));
+            parent = slash < 0 ? QString() : parent.left(slash);
+        }
+    }
+
+    QVector<FolderCompareItem> kept;
+    kept.reserve(items.size());
+    for (const FolderCompareItem& item : items) {
+        if (!item.isDirectory || keptDirs.contains(item.relativePath))
+            kept.append(item);
+    }
+    items = std::move(kept);
 }
 
 // 重命名检测：把内容相同、仅名字不同的左右单侧文件配对。
@@ -291,7 +334,9 @@ DiffType FolderCompareEngine::compareFiles3(const QString& leftPath,
 QVector<FolderCompareItem> FolderCompareEngine::compare(const QString& leftDir,
                                                         const QString& rightDir,
                                                         const FolderCompareOptions& options,
-                                                        bool* aborted)
+                                                        bool* aborted,
+                                                        FolderProgressCallback progress,
+                                                        FolderBatchCallback batchReady)
 {
     QVector<FolderCompareItem> items;
 
@@ -299,6 +344,9 @@ QVector<FolderCompareItem> FolderCompareEngine::compare(const QString& leftDir,
     QSet<QString> rightPaths;
     collectPaths(leftDir, QString(), options, &leftPaths, aborted);
     collectPaths(rightDir, QString(), options, &rightPaths, aborted);
+    // 目录扫描阶段总量未知，先通知 UI 进入忙碌状态。
+    if (progress)
+        progress(0, 0);
 
     const QStringList all = sortedUnion(leftPaths, rightPaths);
     items.reserve(all.size());
@@ -311,6 +359,11 @@ QVector<FolderCompareItem> FolderCompareEngine::compare(const QString& leftDir,
         item.relativePath = rel;
         item.leftPath = leftPaths.contains(rel) ? joinPath(leftDir, rel) : QString();
         item.rightPath = rightPaths.contains(rel) ? joinPath(rightDir, rel) : QString();
+
+        // 匹配范围过滤：单侧模式下直接跳过另一侧独有的条目（公共文件保留）。
+        if (!scopeKeepsItem(options, !item.leftPath.isEmpty(),
+                            !item.rightPath.isEmpty()))
+            continue;
 
         const QFileInfo leftInfo(item.leftPath);
         const QFileInfo rightInfo(item.rightPath);
@@ -340,6 +393,39 @@ QVector<FolderCompareItem> FolderCompareEngine::compare(const QString& leftDir,
         items.append(item);
     }
 
+    // 范围过滤后可能留下不含任何保留文件的空目录，统一剪枝。
+    if (options.matchScope != MatchScope::All)
+        pruneEmptyDirectories(items);
+
+    const int total = static_cast<int>(items.size());
+    int finalized = 0;
+    QVector<FolderCompareItem> batch;
+    batch.reserve(kFolderBatchSize);
+    // 投递单个已定稿条目；攒满一批时统一回调，避免跨线程事件过密。
+    auto deliver = [&](const FolderCompareItem& item) {
+        batch.append(item);
+        ++finalized;
+        if (batch.size() >= kFolderBatchSize) {
+            if (batchReady)
+                batchReady(batch);
+            batch.clear();
+        }
+        if (progress)
+            progress(finalized, total);
+    };
+    auto flushBatch = [&]() {
+        if (batchReady && !batch.isEmpty())
+            batchReady(batch);
+        batch.clear();
+    };
+
+    // 目录与单侧条目在构建阶段已定稿，先投递以便 UI 尽早显示。
+    for (const FolderCompareItem& item : items) {
+        if (item.type != DiffType::None)
+            deliver(item);
+    }
+    flushBatch();
+
     // 收集需要按内容/时间比较的文件对。
     QVector<int> pending;
     pending.reserve(items.size());
@@ -348,33 +434,57 @@ QVector<FolderCompareItem> FolderCompareEngine::compare(const QString& leftDir,
             pending.append(i);
     }
 
-    if (options.stopAfterFirstDiff) {
-        // 首差异即停：顺序比较，遇到不同就保留后续为未比较。
-        for (int index : pending) {
-            if (aborted && *aborted)
-                break;
-            const FolderCompareItem& item = items.at(index);
-            const DiffType type = compareFiles(item.leftPath, item.rightPath, options);
-            items[index].type = type;
-            if (type == DiffType::Different)
-                break;
+    // 分块处理：每块内部可并行，块结束时全部定稿，再按块投递，
+    // 既保留多线程加速，又保证回调期间 QVector 不会被并发改写。
+    bool firstDiffHit = false;
+    for (int chunkStart = 0; chunkStart < pending.size();
+         chunkStart += kFolderBatchSize) {
+        if (aborted && *aborted)
+            break;
+
+        // 注意必须是可写的 QVector：blockingMap 对 const 容器会以
+        // const T& 调用映射函数，与下面的 int& 形参不匹配。
+        const qsizetype chunkSize =
+            qMin<qsizetype>(kFolderBatchSize, pending.size() - chunkStart);
+        QVector<int> chunk(pending.cbegin() + chunkStart,
+                           pending.cbegin() + chunkStart + chunkSize);
+
+        if (options.stopAfterFirstDiff) {
+            // 首差异即停：顺序比较，遇到不同就保留后续为未比较。
+            for (int index : chunk) {
+                const FolderCompareItem& item = items.at(index);
+                items[index].type = compareFiles(item.leftPath, item.rightPath, options);
+                if (items[index].type == DiffType::Different) {
+                    firstDiffHit = true;
+                    break;
+                }
+            }
+        } else if (options.threadCount != 1 && chunk.size() > 1) {
+            // 多线程比较文件对；项目顺序不变，仅并行计算 type。
+            // 用 data() 取裸指针，避免工作线程并发调用 QVector::operator[] 触发 detach。
+            FolderCompareItem* data = items.data();
+            QtConcurrent::blockingMap(chunk, [data, &options](int& index) {
+                const FolderCompareItem& item = data[index];
+                data[index].type = compareFiles(item.leftPath, item.rightPath, options);
+            });
+        } else {
+            for (int index : chunk) {
+                FolderCompareItem& item = items[index];
+                item.type = compareFiles(item.leftPath, item.rightPath, options);
+            }
         }
-    } else if (options.threadCount != 1 && pending.size() > 1) {
-        // 多线程比较文件对；项目顺序不变，仅并行计算 type。
-        // 用 data() 取裸指针，避免工作线程并发调用 QVector::operator[] 触发 detach。
-        FolderCompareItem* data = items.data();
-        QtConcurrent::blockingMap(pending, [data, &options](int& index) {
-            const FolderCompareItem& item = data[index];
-            data[index].type = compareFiles(item.leftPath, item.rightPath, options);
-        });
-    } else {
-        for (int index : pending) {
-            if (aborted && *aborted)
-                break;
-            FolderCompareItem& item = items[index];
-            item.type = compareFiles(item.leftPath, item.rightPath, options);
+
+        for (int index : chunk) {
+            if (items.at(index).type != DiffType::None)
+                deliver(items.at(index));
         }
+        flushBatch();
+        if (firstDiffHit)
+            break;
     }
+
+    if (progress)
+        progress(finalized, total);
 
     if (options.detectRenames)
         detectRenames(items);
@@ -386,7 +496,9 @@ QVector<FolderCompareItem> FolderCompareEngine::compare3(const QString& leftDir,
                                                          const QString& middleDir,
                                                          const QString& rightDir,
                                                          const FolderCompareOptions& options,
-                                                         bool* aborted)
+                                                         bool* aborted,
+                                                         FolderProgressCallback progress,
+                                                         FolderBatchCallback batchReady)
 {
     QVector<FolderCompareItem> items;
 
@@ -396,9 +508,17 @@ QVector<FolderCompareItem> FolderCompareEngine::compare3(const QString& leftDir,
     collectPaths(leftDir, QString(), options, &leftPaths, aborted);
     collectPaths(middleDir, QString(), options, &middlePaths, aborted);
     collectPaths(rightDir, QString(), options, &rightPaths, aborted);
+    if (progress)
+        progress(0, 0);
 
     const QStringList all = sortedUnion3(leftPaths, middlePaths, rightPaths);
     items.reserve(all.size());
+
+    // 三目录模式下条目在构建循环中即定稿，可直接按批投递。
+    const int total = static_cast<int>(all.size());
+    int finalized = 0;
+    QVector<FolderCompareItem> batch;
+    batch.reserve(kFolderBatchSize);
 
     for (const QString& rel : all) {
         if (aborted && *aborted)
@@ -445,7 +565,21 @@ QVector<FolderCompareItem> FolderCompareEngine::compare3(const QString& leftDir,
         }
 
         items.append(item);
+        batch.append(item);
+        ++finalized;
+        if (batch.size() >= kFolderBatchSize) {
+            if (batchReady)
+                batchReady(batch);
+            batch.clear();
+        }
+        if (progress)
+            progress(finalized, total);
     }
+
+    if (batchReady && !batch.isEmpty())
+        batchReady(batch);
+    if (progress)
+        progress(finalized, total);
 
     return items;
 }

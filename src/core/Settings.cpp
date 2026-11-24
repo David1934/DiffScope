@@ -337,6 +337,18 @@ void Settings::setFolderExcludedDirectories(const QStringList& names)
                          names);
 }
 
+int Settings::folderMatchScope() const
+{
+    return settings()->value(key(QStringLiteral("Folder"), QStringLiteral("MatchScope")), 0)
+        .toInt();
+}
+
+void Settings::setFolderMatchScope(int scope)
+{
+    settings()->setValue(key(QStringLiteral("Folder"), QStringLiteral("MatchScope")),
+                         qBound(0, scope, 2));
+}
+
 QString Settings::lastFolderCompareLeft() const
 {
     return settings()->value(key(QStringLiteral("Folder"), QStringLiteral("LastLeft")))

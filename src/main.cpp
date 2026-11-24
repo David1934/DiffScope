@@ -1,5 +1,14 @@
 // DiffScope - a cross-platform reimplementation of WinMerge with Qt.
 // SPDX-License-Identifier: GPL-2.0-or-later
+// 必须先引入 QtGlobal：Q_OS_WIN 等平台宏由它定义，
+// 否则下面的 #ifdef Q_OS_WIN 会被当成假而跳过 windows.h。
+#include <QtGlobal>
+
+#ifdef Q_OS_WIN
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#endif
+
 #include "core/LanguageManager.h"
 #include "core/Settings.h"
 #include "ui/MainWindow.h"
@@ -12,6 +21,7 @@
 #include <QTextStream>
 
 #include <cstdio>
+#include <cstring>
 
 namespace {
 
@@ -37,15 +47,49 @@ void printUsage()
         << QCoreApplication::translate("main", "  --help, -h             Show this help\n");
 }
 
+#ifdef Q_OS_WIN
+// 显式设置 AppUserModelID，Windows 任务栏才能把窗口与本程序
+//（及 .rc 嵌入的图标）正确关联，避免显示为未知应用的图标。
+// 这里在运行时从 shell32.dll 解析该函数，而不是直接调用：
+// 旧版 SDK/MinGW 的 shobjidl.h 会用 WIN32_WINNT 条件编译屏蔽其声明。
+void applyAppUserModelId()
+{
+    using SetAppUserModelIdFn = HRESULT(WINAPI*)(PCWSTR);
+    const HMODULE shell32 = ::LoadLibraryW(L"shell32.dll");
+    if (!shell32)
+        return;
+    const FARPROC proc =
+        ::GetProcAddress(shell32, "SetCurrentProcessExplicitAppUserModelID");
+    if (!proc)
+        return;
+    // 用 memcpy 在函数指针间做位拷贝：直接 reinterpret_cast 会触发
+    // -Wcast-function-type（本项目按错误处理），而 FARPROC 与目标
+    // 函数指针宽度一致，位拷贝是明确定义的。
+    SetAppUserModelIdFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(proc), "function pointer size mismatch");
+    std::memcpy(&fn, &proc, sizeof(fn));
+    fn(L"DiffScope.DiffScope");
+    // 有意不释放 shell32：进程存活期间保持加载，避免图标关联失效。
+}
+#endif
+
 } // namespace
 
 int main(int argc, char* argv[])
 {
+#ifdef Q_OS_WIN
+    applyAppUserModelId();
+#endif
+
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("DiffScope"));
     QApplication::setApplicationName(QStringLiteral("DiffScope"));
     QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
-    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.svg")));
+    // 优先使用多尺寸 ICO；ICO 图像插件不可用时回退到内嵌 SVG。
+    QIcon windowIcon(QStringLiteral(":/icons/app.ico"));
+    if (windowIcon.isNull())
+        windowIcon = QIcon(QStringLiteral(":/icons/app.svg"));
+    QApplication::setWindowIcon(windowIcon);
 
     QStringList arguments = QCoreApplication::arguments();
     if (!arguments.isEmpty())

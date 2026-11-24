@@ -143,6 +143,8 @@ endif()
 
 if(WIN32)
     set_target_properties(diffscope PROPERTIES WIN32_EXECUTABLE TRUE)
+    # 嵌入应用图标等 Windows 资源（任务栏/资源管理器图标）。
+    target_sources(diffscope PRIVATE resources/diffscope.rc)
 elseif(APPLE)
     set_target_properties(diffscope PROPERTIES
         OUTPUT_NAME "DiffScope"

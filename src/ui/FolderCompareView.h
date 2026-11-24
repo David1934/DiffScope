@@ -84,6 +84,11 @@ private:
     void setBusyUi(bool busy);
     FolderCompareOptions buildOptions() const;
     void populateTree();
+    // 增量刷新：把工作线程投递的一批条目追加到树中。
+    void appendIncrementalItems(int runId, const QVector<FolderCompareItem>& batch);
+    void handleProgress(int runId, int scanned, int total);
+    // 按条目内容构建一个树节点（不设置最终索引，索引由 populateTree 补全）。
+    QTreeWidgetItem* appendItemNode(const FolderCompareItem& item);
     void applyResultFilter();
     QTreeWidgetItem* ensureDirectoryChain(const QString& relativePath);
     const FolderCompareItem* currentItem() const;
@@ -97,6 +102,7 @@ private:
 
     QTreeWidget* m_tree = nullptr;
     QLabel* m_summary = nullptr;
+    QLabel* m_compareCountLabel = nullptr;
     QProgressBar* m_progress = nullptr;
     QComboBox* m_filterCombo = nullptr;
     QAction* m_refreshAction = nullptr;
@@ -110,6 +116,10 @@ private:
     bool m_threeWay = false;
     bool m_aborted = false;
     int m_resultFilter = 0;
+    // 比较任务的代际编号：丢弃上一轮任务残留的跨线程回调。
+    int m_compareRunId = 0;
+    // 本轮增量投递中已显示的文件数（不含目录）。
+    int m_incrementalFiles = 0;
 
     QVector<FolderCompareItem> m_items;
     QHash<QString, QTreeWidgetItem*> m_dirNodes;

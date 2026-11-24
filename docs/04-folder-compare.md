@@ -48,6 +48,13 @@ enum class CompareMethod {
     Existence       // 仅检查是否存在
 };
 
+// 文件匹配范围（对应对话框 Match files 下拉框）。
+enum class MatchScope {
+    All,        // 两侧并集
+    LeftSide,   // 仅保留左侧存在的路径（公共项仍保留）
+    RightSide   // 仅保留右侧存在的路径
+};
+
 struct FolderCompareOptions {
     bool recursive = true;
     bool includeHidden = false;
@@ -56,6 +63,7 @@ struct FolderCompareOptions {
     CompareMethod method = CompareMethod::Fast;
     FileFilter filter;
     QStringList excludedDirectories;
+    MatchScope matchScope = MatchScope::All;
     DiffEngine::Options textOptions;
 
     // 补充选项（Settings::FolderExtraOptions）
@@ -131,21 +139,27 @@ struct FolderCompareItem {
 
 - 左侧/右侧文件夹输入框与“浏览...”按钮（选择后立即校验目录存在）；
 - “包含子目录”复选框；
+- “匹配文件”下拉框：`All`（两侧并集）/ `Only Left`（仅左侧存在的路径）/
+  `Only Right`（仅右侧存在的路径）；公共文件在三种模式下都参与比较，
+  单侧模式下不含任何保留文件的空目录会被剪枝；
 - “排除目录”列表：输入目录名（如 `.git`、`node_modules`）后点“添加”，
   支持用逗号/分号一次输入多个；可多选删除。
 
-点击“比较”后，递归开关与排除列表分别写入设置
-`Folder/Recursive` 与 `Folder/ExcludedDirectories`，随后交给
+点击“比较”后，递归开关、匹配范围与排除列表分别写入设置
+`Folder/Recursive`、`Folder/MatchScope`（0/1/2）与
+`Folder/ExcludedDirectories`，随后交给
 `FolderCompareView` 使用。排除项按目录名匹配（不区分大小写），
 作用于两侧目录树的任意层级。每次成功发起比较还会把左右目录写入
 `Folder/LastLeft`、`Folder/LastRight`，下次打开对话框时自动回填
-上一次的文件夹、递归开关与排除列表。
+上一次的文件夹、递归开关、匹配范围与排除列表。
 
 ### 3.1 界面
 
 - 顶部工具条（纯图标）：刷新/停止（同一个按钮：空闲显示刷新图标，扫描中显示旋转圆环+停止方块，点击即停止）、复制到右侧、复制到左侧、删除左侧、删除右侧，
   右侧带结果过滤下拉框（全部/仅差异/仅左侧/仅右侧/仅相同）；
-- 进度条（忙碌时显示不确定进度）；
+- 进度条（目录扫描阶段显示不确定进度，进入逐项比较后显示确定进度）；
+- 比较计数标签：扫描中在工具条行尾实时显示“已比较 N 个文件”（不含目录），
+  比较结束后隐藏，由摘要标签给出最终汇总；
 - 摘要标签：总项数、相同、不同、单侧、冲突；
 - 树形表格：名称、状态、左大小、右大小、方向、左修改时间、右修改时间；
   三路模式没有方向列，改为追加中间大小/时间两列。
@@ -155,15 +169,24 @@ struct FolderCompareItem {
 ```cpp
 m_watcher->setFuture(QtConcurrent::run([=]() {
     return threeWay
-        ? FolderCompareEngine::compare3(left, middle, right, options, aborted)
-        : FolderCompareEngine::compare(left, right, options, aborted);
+        ? FolderCompareEngine::compare3(left, middle, right, options, aborted,
+                                        progressCb, batchCb)
+        : FolderCompareEngine::compare(left, right, options, aborted,
+                                       progressCb, batchCb);
 }));
 ```
 
 - `m_aborted` 是普通 `bool`，作为协作取消标志传给引擎；
 - 停止按钮置位标志，等待当前遍历结束后返回部分结果；
 - 析构时置位并 `waitForFinished()`，避免线程访问已销毁对象；
-- `finished` 槽读取 `watcher->result()` 并构建树。
+- 引擎通过两个 `std::function` 回调上报：
+  `progress(scanned, total)` 更新进度条（`(0,0)` 表示目录扫描阶段），
+  `batchReady(batch)` 每定稿 100 个条目投递一批；
+- 回调在工作线程触发，视图用 `QMetaObject::invokeMethod(..., QueuedConnection)`
+  抛回 UI 线程增量追加树节点，无需等全部比较完才看到内容；
+- 每轮比较递增 `m_compareRunId`，过期回调按代际编号丢弃；
+- `finished` 槽读取 `watcher->result()` 并全量重建树（补全 `UserRole`
+  下标、应用结果过滤），增量节点仅用于扫描过程中的即时展示。
 
 ### 3.3 树构建
 
@@ -218,12 +241,16 @@ m_watcher->setFuture(QtConcurrent::run([=]() {
 （按相对路径），`refresh()` 后仍然有效；重新选择文件夹对时清空。
 动作成功后清除该条目的覆盖项并刷新比较结果。
 
-### 3.4.2 并行与重命名
+### 3.4.2 并行、分批投递与重命名
 
-- `FolderCompareEngine::compare` 先顺序建立条目，再收集待比较下标的 `pending`；
-- `stopAfterFirstDiff` 或 `threadCount == 1` 时顺序比较并在首个差异处中断；
-- 否则 `QtConcurrent::blockingMap` 并行计算 `pending` 的 `type`，条目顺序不变，
-  工作线程通过 `items.data()` 写入以避免 `QVector` detach 竞争；
+- `FolderCompareEngine::compare` 先顺序建立条目（单侧模式下按 `matchScope`
+  跳过对侧独有项并剪枝空目录），再收集待比较下标的 `pending`；
+- `pending` 按每块 100 项分块：`stopAfterFirstDiff` 时块内顺序比较并在首个
+  差异处中断；`threadCount != 1` 且块内多于 1 项时用
+  `QtConcurrent::blockingMap` 并行计算，条目顺序不变，工作线程通过
+  `items.data()` 写入以避免 `QVector` detach 竞争；
+- 每个分块 `blockingMap` 结束（所有工作线程汇合）后才触发回调，保证回调期间
+  `QVector` 不会被并发改写；目录与单侧条目在构建阶段即先投递一批；
 - `detectRenames` 开启时，对 `LeftOnly`/`RightOnly` 文件按大小 + 前 1MB SHA1
   配对，命中后改为 `Same` 并写 `renamedFrom`，状态列显示 “Renamed: 原名”。
 

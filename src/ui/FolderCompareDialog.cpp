@@ -5,6 +5,7 @@
 #include "core/Settings.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -59,6 +60,19 @@ void FolderCompareDialog::buildUi()
 
     m_recursive = new QCheckBox(tr("Include subdirectories"), foldersGroup);
     foldersForm->addRow(QString(), m_recursive);
+
+    // 文件匹配范围：All 为两侧并集；Only Left/Only Right 只保留对应一侧存在的路径。
+    auto* matchRow = new QWidget(foldersGroup);
+    auto* matchLayout = new QHBoxLayout(matchRow);
+    matchLayout->setContentsMargins(0, 0, 0, 0);
+    m_matchScope = new QComboBox(matchRow);
+    m_matchScope->addItem(tr("All"));
+    m_matchScope->addItem(tr("Only Left"));
+    m_matchScope->addItem(tr("Only Right"));
+    m_matchScope->setToolTip(tr("Choose which files participate in the comparison."));
+    matchLayout->addWidget(m_matchScope);
+    matchLayout->addStretch(1);
+    foldersForm->addRow(tr("Match files:"), matchRow);
     layout->addWidget(foldersGroup);
 
     auto* excludeGroup = new QGroupBox(tr("Exclude directories"), this);
@@ -107,6 +121,7 @@ void FolderCompareDialog::loadFromSettings()
     m_leftEdit->setText(settings.lastFolderCompareLeft());
     m_rightEdit->setText(settings.lastFolderCompareRight());
     m_recursive->setChecked(settings.folderRecursive());
+    m_matchScope->setCurrentIndex(qBound(0, settings.folderMatchScope(), 2));
     for (const QString& name : settings.folderExcludedDirectories())
         m_excludedList->addItem(name);
 }
@@ -197,6 +212,7 @@ void FolderCompareDialog::accept()
 
     Settings& settings = Settings::instance();
     settings.setFolderRecursive(m_recursive->isChecked());
+    settings.setFolderMatchScope(m_matchScope->currentIndex());
     settings.setFolderExcludedDirectories(excludedDirectories());
     QDialog::accept();
 }

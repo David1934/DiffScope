@@ -6,6 +6,7 @@
 #include <QStringList>
 
 class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QListWidget;
 
@@ -39,6 +40,7 @@ private:
     QLineEdit* m_leftEdit = nullptr;
     QLineEdit* m_rightEdit = nullptr;
     QCheckBox* m_recursive = nullptr;
+    QComboBox* m_matchScope = nullptr;
     QListWidget* m_excludedList = nullptr;
     QLineEdit* m_excludeEdit = nullptr;
 };

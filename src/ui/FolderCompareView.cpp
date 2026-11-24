@@ -266,6 +266,8 @@ void FolderCompareView::buildUi()
     bar->addSeparator();
 
     m_summary = new QLabel(tr("Select two folders to compare."), this);
+    m_compareCountLabel = new QLabel(this);
+    m_compareCountLabel->setVisible(false);
     m_progress = new QProgressBar(this);
     m_progress->setRange(0, 0);
     m_progress->setMaximumWidth(140);
@@ -273,6 +275,8 @@ void FolderCompareView::buildUi()
 
     bar->addWidget(m_progress);
     bar->addWidget(m_summary);
+    bar->addSeparator();
+    bar->addWidget(m_compareCountLabel);
     layout->addWidget(bar);
 
     m_tree = new QTreeWidget(this);
@@ -338,6 +342,8 @@ FolderCompareOptions FolderCompareView::buildOptions() const
     options.filter = FileFilter::fromString(settings.folderFilter(),
                                             !settings.folderIgnoreCase());
     options.excludedDirectories = settings.folderExcludedDirectories();
+    options.matchScope = static_cast<MatchScope>(
+        qBound(0, settings.folderMatchScope(), 2));
     options.textOptions = settings.diffOptions();
 
     const FolderExtraOptions extra = settings.folderExtraOptions();
@@ -415,10 +421,16 @@ void FolderCompareView::startCompare()
     }
 
     m_aborted = false;
+    ++m_compareRunId;
+    const int runId = m_compareRunId;
+    m_incrementalFiles = 0;
     m_items.clear();
     m_dirNodes.clear();
     m_tree->clear();
     m_summary->setText(tr("Comparing..."));
+    m_compareCountLabel->setText(tr("Compared %1 files").arg(0));
+    m_compareCountLabel->setVisible(true);
+    m_progress->setRange(0, 0);
     m_progress->setVisible(true);
 
     if (m_threeWay) {
@@ -444,12 +456,28 @@ void FolderCompareView::startCompare()
         QThreadPool::globalInstance()->setMaxThreadCount(options.threadCount);
     bool* aborted = &m_aborted;
 
+    // 工作线程通过队列连接把进度与批次抛回 UI 线程；
+    // runId 用于丢弃上一轮比较残留的回调。
+    const FolderProgressCallback progressCb = [this, runId](int scanned, int total) {
+        QMetaObject::invokeMethod(this,
+            [this, runId, scanned, total]() { handleProgress(runId, scanned, total); },
+            Qt::QueuedConnection);
+    };
+    const FolderBatchCallback batchCb = [this, runId](
+                                            const QVector<FolderCompareItem>& batch) {
+        QMetaObject::invokeMethod(this,
+            [this, runId, batch]() { appendIncrementalItems(runId, batch); },
+            Qt::QueuedConnection);
+    };
+
     m_watcher->setFuture(QtConcurrent::run([=]() {
         if (threeWay) {
             return FolderCompareEngine::compare3(leftRoot, middleRoot, rightRoot,
-                                                  options, aborted);
+                                                  options, aborted,
+                                                  progressCb, batchCb);
         }
-        return FolderCompareEngine::compare(leftRoot, rightRoot, options, aborted);
+        return FolderCompareEngine::compare(leftRoot, rightRoot, options, aborted,
+                                            progressCb, batchCb);
     }));
     setBusyUi(true);
 }
@@ -457,6 +485,7 @@ void FolderCompareView::startCompare()
 void FolderCompareView::onFinished()
 {
     m_progress->setVisible(false);
+    m_compareCountLabel->setVisible(false);
     setBusyUi(false);
     if (!m_watcher)
         return;
@@ -510,6 +539,119 @@ QTreeWidgetItem* FolderCompareView::ensureDirectoryChain(const QString& relative
     return node;
 }
 
+QTreeWidgetItem* FolderCompareView::appendItemNode(const FolderCompareItem& item)
+{
+    const QColor differentColor = Theme::color(QStringLiteral("folderDifferent"));
+    const QColor leftOnlyColor = Theme::color(QStringLiteral("folderLeftOnly"));
+    const QColor rightOnlyColor = Theme::color(QStringLiteral("folderRightOnly"));
+    const QColor middleOnlyColor = Theme::color(QStringLiteral("folderMiddleOnly"));
+    const QColor conflictColor = Theme::color(QStringLiteral("folderConflict"));
+
+    QTreeWidgetItem* node = nullptr;
+    if (item.isDirectory) {
+        node = ensureDirectoryChain(item.relativePath);
+        if (!node) {
+            node = new QTreeWidgetItem(m_tree);
+            node->setText(0, item.relativePath);
+        }
+        // 增量显示期间让目录保持展开，新到达的子条目可直接被看到。
+        node->setExpanded(true);
+    } else {
+        const int slash = item.relativePath.lastIndexOf(QLatin1Char('/'));
+        const QString parentPath = slash < 0 ? QString() : item.relativePath.left(slash);
+        QTreeWidgetItem* parent = ensureDirectoryChain(parentPath);
+        node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_tree);
+        node->setText(0, item.relativePath.mid(slash + 1));
+    }
+
+    // 增量节点尚未进入最终 m_items，先用 -1 占位；结束后 populateTree 全量重建。
+    node->setData(0, Qt::UserRole, -1);
+    if (item.isDirectory)
+        node->setText(1, tr("Directory"));
+    else if (!item.renamedFrom.isEmpty())
+        node->setText(1, tr("Renamed: %1").arg(item.renamedFrom));
+    else
+        node->setText(1, diffTypeName(item.type));
+    node->setText(2, formatSize(item.leftSize));
+    node->setText(3, formatSize(item.rightSize));
+    if (m_threeWay) {
+        node->setText(4, formatTime(item.leftTime));
+        node->setText(5, formatTime(item.rightTime));
+        const QString middleSize = item.middleSize >= 0 ? formatSize(item.middleSize)
+                                                        : QStringLiteral("-");
+        const QString middleTime = item.middleTime.isValid()
+                                       ? formatTime(item.middleTime)
+                                       : QStringLiteral("-");
+        node->setText(6, middleSize);
+        node->setText(7, middleTime);
+    } else {
+        node->setText(5, formatTime(item.leftTime));
+        node->setText(6, formatTime(item.rightTime));
+
+        const SyncDirection direction =
+            item.isDirectory ? SyncDirection::None : syncDirectionFor(item);
+        node->setIcon(kSyncColumn, syncDirectionIcon(direction));
+        QString tip;
+        switch (direction) {
+        case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
+        case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
+        case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
+        case SyncDirection::None:        break;
+        }
+        node->setToolTip(kSyncColumn, tip);
+    }
+
+    QColor color;
+    switch (item.type) {
+    case DiffType::Different: color = differentColor; break;
+    case DiffType::LeftOnly:  color = leftOnlyColor; break;
+    case DiffType::RightOnly: color = rightOnlyColor; break;
+    case DiffType::MiddleOnly: color = middleOnlyColor; break;
+    case DiffType::Conflict:  color = conflictColor; break;
+    default: break;
+    }
+    if (color.isValid()) {
+        const int columns = m_tree->columnCount();
+        for (int c = 1; c < columns; ++c)
+            node->setBackground(c, color);
+    }
+    return node;
+}
+
+void FolderCompareView::appendIncrementalItems(int runId,
+                                               const QVector<FolderCompareItem>& batch)
+{
+    // 过期任务（用户已重新比较）或已结束的任务投递的批次直接丢弃。
+    if (runId != m_compareRunId || !isBusy())
+        return;
+
+    const bool wasSorting = m_tree->isSortingEnabled();
+    m_tree->setSortingEnabled(false);
+    for (const FolderCompareItem& item : batch) {
+        if (!item.isDirectory)
+            ++m_incrementalFiles;
+        appendItemNode(item);
+    }
+    m_tree->setSortingEnabled(wasSorting);
+    if (wasSorting)
+        m_tree->sortItems(0, Qt::AscendingOrder);
+
+    m_compareCountLabel->setText(tr("Compared %1 files").arg(m_incrementalFiles));
+}
+
+void FolderCompareView::handleProgress(int runId, int scanned, int total)
+{
+    if (runId != m_compareRunId || !isBusy())
+        return;
+    if (total > 0) {
+        m_progress->setRange(0, total);
+        m_progress->setValue(scanned);
+    } else {
+        // 总量未知（目录扫描阶段）：显示忙碌动画。
+        m_progress->setRange(0, 0);
+    }
+}
+
 void FolderCompareView::populateTree()
 {
     const bool wasSorting = m_tree->isSortingEnabled();
@@ -517,80 +659,9 @@ void FolderCompareView::populateTree()
     m_tree->clear();
     m_dirNodes.clear();
 
-    const QColor differentColor = Theme::color(QStringLiteral("folderDifferent"));
-    const QColor leftOnlyColor = Theme::color(QStringLiteral("folderLeftOnly"));
-    const QColor rightOnlyColor = Theme::color(QStringLiteral("folderRightOnly"));
-    const QColor middleOnlyColor = Theme::color(QStringLiteral("folderMiddleOnly"));
-    const QColor conflictColor = Theme::color(QStringLiteral("folderConflict"));
-
     for (int i = 0; i < m_items.size(); ++i) {
-        const FolderCompareItem& item = m_items.at(i);
-        QTreeWidgetItem* node = nullptr;
-
-        if (item.isDirectory) {
-            node = ensureDirectoryChain(item.relativePath);
-            if (!node) {
-                node = new QTreeWidgetItem(m_tree);
-                node->setText(0, item.relativePath);
-            }
-        } else {
-            const int slash = item.relativePath.lastIndexOf(QLatin1Char('/'));
-            const QString parentPath = slash < 0 ? QString() : item.relativePath.left(slash);
-            QTreeWidgetItem* parent = ensureDirectoryChain(parentPath);
-            node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_tree);
-            node->setText(0, item.relativePath.mid(slash + 1));
-        }
-
+        QTreeWidgetItem* node = appendItemNode(m_items.at(i));
         node->setData(0, Qt::UserRole, i);
-        if (item.isDirectory)
-            node->setText(1, tr("Directory"));
-        else if (!item.renamedFrom.isEmpty())
-            node->setText(1, tr("Renamed: %1").arg(item.renamedFrom));
-        else
-            node->setText(1, diffTypeName(item.type));
-        node->setText(2, formatSize(item.leftSize));
-        node->setText(3, formatSize(item.rightSize));
-        if (m_threeWay) {
-            node->setText(4, formatTime(item.leftTime));
-            node->setText(5, formatTime(item.rightTime));
-            const QString middleSize = item.middleSize >= 0 ? formatSize(item.middleSize)
-                                                            : QStringLiteral("-");
-            const QString middleTime = item.middleTime.isValid()
-                                           ? formatTime(item.middleTime)
-                                           : QStringLiteral("-");
-            node->setText(6, middleSize);
-            node->setText(7, middleTime);
-        } else {
-            node->setText(5, formatTime(item.leftTime));
-            node->setText(6, formatTime(item.rightTime));
-
-            const SyncDirection direction =
-                item.isDirectory ? SyncDirection::None : syncDirectionFor(item);
-            node->setIcon(kSyncColumn, syncDirectionIcon(direction));
-            QString tip;
-            switch (direction) {
-            case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
-            case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
-            case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
-            case SyncDirection::None:        break;
-            }
-            node->setToolTip(kSyncColumn, tip);
-        }
-
-        QColor color;
-        switch (item.type) {
-        case DiffType::Different: color = differentColor; break;
-        case DiffType::LeftOnly:  color = leftOnlyColor; break;
-        case DiffType::RightOnly: color = rightOnlyColor; break;
-        case DiffType::MiddleOnly: color = middleOnlyColor; break;
-        case DiffType::Conflict:  color = conflictColor; break;
-        default: break;
-        }
-        if (color.isValid()) {
-            const int columns = m_tree->columnCount();
-            for (int c = 1; c < columns; ++c)
-                node->setBackground(c, color);
-        }
     }
 
     m_tree->setSortingEnabled(wasSorting);

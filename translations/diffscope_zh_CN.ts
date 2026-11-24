@@ -477,9 +477,9 @@
         <translation>已经是第一个差异。</translation>
     </message>
     <message>
-        <location filename="../src/ui/FileCompareView.cpp" line="391"/>
-        <source>There is no difference block to copy at the cursor.</source>
-        <translation>光标处没有可复制的差异块。</translation>
+        <location filename="../src/ui/FileCompareView.cpp"/>
+        <source>There are no differences to copy.</source>
+        <translation>没有可复制的差异。</translation>
     </message>
     <message>
         <location filename="../src/ui/FileCompareView.cpp" line="1025"/>
@@ -561,6 +561,11 @@
     <message>
         <source>All</source>
         <translation>全部</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareView.cpp"/>
+        <source>Compared %1 files</source>
+        <translation>已比较 %1 个文件</translation>
     </message>
     <message>
         <source>Differences</source>
@@ -2476,6 +2481,26 @@
         <location filename="../src/ui/FolderCompareDialog.cpp"/>
         <source>Include subdirectories</source>
         <translation>包含子目录</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareDialog.cpp"/>
+        <source>Match files:</source>
+        <translation>匹配文件：</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareDialog.cpp"/>
+        <source>Only Left</source>
+        <translation>仅左侧</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareDialog.cpp"/>
+        <source>Only Right</source>
+        <translation>仅右侧</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareDialog.cpp"/>
+        <source>Choose which files participate in the comparison.</source>
+        <translation>选择参与比较的文件范围。</translation>
     </message>
     <message>
         <location filename="../src/ui/FolderCompareDialog.cpp"/>

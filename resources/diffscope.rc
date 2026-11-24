@@ -1,0 +1,6 @@
+// DiffScope Windows 资源文件：把多尺寸应用图标嵌入可执行文件，
+// 使资源管理器、Alt-Tab 与任务栏显示正确的程序图标。
+// 路径相对于本 .rc 文件所在目录解析。
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+IDI_ICON1 ICON "icons/app.ico"
