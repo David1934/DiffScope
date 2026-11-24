@@ -224,7 +224,8 @@ m_watcher->setFuture(QtConcurrent::run([=]() {
 ### 3.4.1 方向列与同步菜单
 
 双目录模式下，“方向”列（`kSyncColumn = 4`）用图标表示缺省的更新方向：
-左 → 右为蓝色箭头，右 → 左为橙色箭头，删除状态为红色叉形。
+左 → 右为蓝色箭头，右 → 左为橙色箭头，删除状态为红色叉形，
+已同步（两侧内容一致）为绿色等号。
 
 | 情况 | 缺省方向 |
 | --- | --- |
@@ -244,7 +245,15 @@ m_watcher->setFuture(QtConcurrent::run([=]() {
 
 用户的手动调整保存在 `QHash<QString, SyncDirection> m_syncOverrides`
 （按相对路径），`refresh()` 后仍然有效；重新选择文件夹对时清空。
-动作成功后清除该条目的覆盖项并刷新比较结果。
+
+**拷贝动作不自动刷新**：复制（Do it now! 的复制方向，或右键菜单
+Copy to Left/Right，或工具条复制按钮）成功后不触发整树重新比较，
+而是把该条目加入运行期集合 `QSet<QString> m_syncedPaths`，方向列图标
+直接换成绿色等号（`SyncDirection::Equal`，悬浮提示“已同步”），
+等号状态下 Reverse 与 Do it now! 均禁用，Delete 仍可用。
+删除动作（Delete both sides / Delete Left / Delete Right）仍会刷新比较，
+因为条目存在性已变化。`m_syncedPaths` 仅在当前比较结果内有效，
+任何一次重新比较（startCompare）都会清空，以磁盘实际内容为准。
 
 ### 3.4.2 并行、分批投递与重命名
 

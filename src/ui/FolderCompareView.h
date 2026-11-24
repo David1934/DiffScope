@@ -6,26 +6,50 @@
 #include "core/ReportWriter.h"
 
 #include <QHash>
+#include <QLabel>
+#include <QSet>
 #include <QWidget>
 #include <QVector>
 
-class QLabel;
 class QComboBox;
 class QProgressBar;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QAction;
 class QTimer;
+class QResizeEvent;
 template <typename T> class QFutureWatcher;
 
 namespace qwm {
 
-// 文件夹同步方向：None 表示无需处理；Delete 表示删除两侧同名文件。
+// 工具条中的状态文字：空间不足时右侧省略显示，悬停可查看全文。
+class ElidedLabel : public QLabel
+{
+public:
+    explicit ElidedLabel(QWidget* parent = nullptr);
+
+    void setFullText(const QString& text);
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    void updateElidedText();
+
+    QString m_fullText;
+};
+
+// 文件夹同步方向：None 表示无需处理；Delete 表示删除两侧同名文件；
+// Equal 表示用户已执行同步拷贝、两侧内容一致（方向列显示等号）。
 enum class SyncDirection {
     None,
     LeftToRight,
     RightToLeft,
-    Delete
+    Delete,
+    Equal
 };
 
 // 文件夹比较视图：后台线程比较两个（或三个）目录，树形展示结果，
@@ -99,13 +123,18 @@ private:
     void updateSyncIcon(QTreeWidgetItem* node);
     void showSyncMenu(const QPoint& pos, QTreeWidgetItem* node);
     void executeSyncAction(int index);
+    // 按条目下标查找对应的树节点（过滤仅隐藏节点，迭代器仍可遍历到）。
+    QTreeWidgetItem* nodeForItemIndex(int index) const;
+    // 拷贝成功后只把该行图标换成等号，不触发整树重新比较。
+    void markItemSynchronized(const QString& relativePath, QTreeWidgetItem* node);
 
     QTreeWidget* m_tree = nullptr;
-    QLabel* m_summary = nullptr;
-    QLabel* m_compareCountLabel = nullptr;
+    ElidedLabel* m_summary = nullptr;
     QProgressBar* m_progress = nullptr;
     QComboBox* m_filterCombo = nullptr;
     QAction* m_refreshAction = nullptr;
+    // 工具条中通过 addWidget 加入的控件，可见性必须由对应 QAction 控制。
+    QAction* m_progressAction = nullptr;
     QTimer* m_spinTimer = nullptr;
     int m_spinAngle = 0;
     QFutureWatcher<QVector<FolderCompareItem>>* m_watcher = nullptr;
@@ -125,6 +154,8 @@ private:
     QHash<QString, QTreeWidgetItem*> m_dirNodes;
     // 用户对同步方向的手动调整（按相对路径保存，刷新后仍然有效）。
     QHash<QString, SyncDirection> m_syncOverrides;
+    // 本轮比较中已通过同步拷贝变为一致的条目（仅运行期有效，重新比较即清空）。
+    QSet<QString> m_syncedPaths;
 };
 
 } // namespace qwm

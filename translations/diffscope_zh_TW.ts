@@ -672,6 +672,11 @@
         <translation>正在比較...</translation>
     </message>
     <message>
+        <location filename="../src/ui/FolderCompareView.cpp" line="686"/>
+        <source>Comparing... %1 files</source>
+        <translation>正在比較... 已掃描 %1 個檔案</translation>
+    </message>
+    <message>
         <location filename="../src/ui/FolderCompareView.cpp" line="279"/>
         <source>Middle Size</source>
         <translation>中間大小</translation>
@@ -785,6 +790,11 @@
         <location filename="../src/ui/FolderCompareView.cpp"/>
         <source>Delete both sides</source>
         <translation>刪除兩側</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FolderCompareView.cpp"/>
+        <source>Synchronized</source>
+        <translation>已同步</translation>
     </message>
     <message>
         <location filename="../src/ui/FolderCompareView.cpp"/>

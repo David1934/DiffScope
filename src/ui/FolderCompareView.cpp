@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -24,6 +25,7 @@
 #include <QPixmap>
 #include <QPolygonF>
 #include <QProgressBar>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QThreadPool>
@@ -31,6 +33,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -62,7 +65,8 @@ QString formatTime(const QDateTime& time)
 // 同步方向列在双目录模式下的列号。
 constexpr int kSyncColumn = 4;
 
-// 同步方向图标：蓝色箭头表示左→右，橙色箭头表示右→左，删除模式为红色叉。
+// 同步方向图标：蓝色箭头表示左→右，橙色箭头表示右→左，删除模式为红色叉，
+// 已同步（两侧一致）为绿色等号。
 QIcon syncDirectionIcon(SyncDirection direction)
 {
     if (direction == SyncDirection::None)
@@ -80,6 +84,13 @@ QIcon syncDirectionIcon(SyncDirection direction)
         painter.setPen(pen);
         painter.drawLine(QPointF(3, 3), QPointF(13, 13));
         painter.drawLine(QPointF(13, 3), QPointF(3, 13));
+    } else if (direction == SyncDirection::Equal) {
+        // 绿色等号：两条圆角横线，语义为“两侧已同步一致”。
+        QPen pen(QColor(0x2e, 0x7d, 0x32), 2.2);
+        pen.setCapStyle(Qt::RoundCap);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(3, 6.2), QPointF(13, 6.2));
+        painter.drawLine(QPointF(3, 9.8), QPointF(13, 9.8));
     } else {
         const bool toRight = direction == SyncDirection::LeftToRight;
         painter.setPen(Qt::NoPen);
@@ -230,6 +241,42 @@ FolderCompareView::~FolderCompareView()
         m_watcher->waitForFinished();
 }
 
+ElidedLabel::ElidedLabel(QWidget* parent)
+    : QLabel(parent)
+{
+}
+
+void ElidedLabel::setFullText(const QString& text)
+{
+    m_fullText = text;
+    setToolTip(text);
+    updateElidedText();
+}
+
+QSize ElidedLabel::sizeHint() const
+{
+    // 按全文宽度给出理想尺寸，避免文字被省略后 sizeHint 变小引发反复重排。
+    const QFontMetrics fm = fontMetrics();
+    return QSize(fm.horizontalAdvance(m_fullText) + 8, fm.height() + 4);
+}
+
+QSize ElidedLabel::minimumSizeHint() const
+{
+    // 最小宽度为 0：工具条空间不足时优先压缩标签而不是把后续控件挤出可见区。
+    return QSize(0, fontMetrics().height() + 4);
+}
+
+void ElidedLabel::resizeEvent(QResizeEvent* event)
+{
+    QLabel::resizeEvent(event);
+    updateElidedText();
+}
+
+void ElidedLabel::updateElidedText()
+{
+    QLabel::setText(fontMetrics().elidedText(m_fullText, Qt::ElideRight, width()));
+}
+
 void FolderCompareView::buildUi()
 {
     auto* layout = new QVBoxLayout(this);
@@ -265,18 +312,18 @@ void FolderCompareView::buildUi()
     bar->addWidget(m_filterCombo);
     bar->addSeparator();
 
-    m_summary = new QLabel(tr("Select two folders to compare."), this);
-    m_compareCountLabel = new QLabel(this);
-    m_compareCountLabel->setVisible(false);
+    m_summary = new ElidedLabel(this);
+    m_summary->setFullText(tr("Select two folders to compare."));
     m_progress = new QProgressBar(this);
     m_progress->setRange(0, 0);
     m_progress->setMaximumWidth(140);
-    m_progress->setVisible(false);
+    m_progress->setMinimumWidth(60);
 
-    bar->addWidget(m_progress);
+    // addWidget 加入的控件由 QWidgetAction 管理，可见性必须设置到 action 上，
+    // 直接 setVisible 在工具条布局中可能不生效。
+    m_progressAction = bar->addWidget(m_progress);
+    m_progressAction->setVisible(false);
     bar->addWidget(m_summary);
-    bar->addSeparator();
-    bar->addWidget(m_compareCountLabel);
     layout->addWidget(bar);
 
     m_tree = new QTreeWidget(this);
@@ -426,12 +473,12 @@ void FolderCompareView::startCompare()
     m_incrementalFiles = 0;
     m_items.clear();
     m_dirNodes.clear();
+    // 重新比较以磁盘实际内容为准，上一轮的“已同步”标记全部作废。
+    m_syncedPaths.clear();
     m_tree->clear();
-    m_summary->setText(tr("Comparing..."));
-    m_compareCountLabel->setText(tr("Compared %1 files").arg(0));
-    m_compareCountLabel->setVisible(true);
+    m_summary->setFullText(tr("Comparing..."));
     m_progress->setRange(0, 0);
-    m_progress->setVisible(true);
+    m_progressAction->setVisible(true);
 
     if (m_threeWay) {
         m_tree->setColumnCount(8);
@@ -484,8 +531,7 @@ void FolderCompareView::startCompare()
 
 void FolderCompareView::onFinished()
 {
-    m_progress->setVisible(false);
-    m_compareCountLabel->setVisible(false);
+    m_progressAction->setVisible(false);
     setBusyUi(false);
     if (!m_watcher)
         return;
@@ -515,7 +561,7 @@ void FolderCompareView::onFinished()
                              .arg(different)
                              .arg(only)
                              .arg(conflicts);
-    m_summary->setText(text);
+    m_summary->setFullText(text);
     emit statusMessage(text);
 }
 
@@ -596,6 +642,7 @@ QTreeWidgetItem* FolderCompareView::appendItemNode(const FolderCompareItem& item
         case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
         case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
         case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
+        case SyncDirection::Equal:       tip = tr("Synchronized"); break;
         case SyncDirection::None:        break;
         }
         node->setToolTip(kSyncColumn, tip);
@@ -636,7 +683,7 @@ void FolderCompareView::appendIncrementalItems(int runId,
     if (wasSorting)
         m_tree->sortItems(0, Qt::AscendingOrder);
 
-    m_compareCountLabel->setText(tr("Compared %1 files").arg(m_incrementalFiles));
+    m_summary->setFullText(tr("Comparing... %1 files").arg(m_incrementalFiles));
 }
 
 void FolderCompareView::handleProgress(int runId, int scanned, int total)
@@ -835,7 +882,8 @@ void FolderCompareView::copyToRight()
         return;
     }
     emit statusMessage(tr("Copied to right: %1").arg(item->relativePath));
-    refresh();
+    // 不自动重新扫描：仅把该行方向图标换成等号，表示两侧已一致。
+    markItemSynchronized(item->relativePath, m_tree->currentItem());
 }
 
 void FolderCompareView::copyToLeft()
@@ -852,7 +900,8 @@ void FolderCompareView::copyToLeft()
         return;
     }
     emit statusMessage(tr("Copied to left: %1").arg(item->relativePath));
-    refresh();
+    // 不自动重新扫描：仅把该行方向图标换成等号，表示两侧已一致。
+    markItemSynchronized(item->relativePath, m_tree->currentItem());
 }
 
 void FolderCompareView::deleteLeft()
@@ -938,10 +987,36 @@ SyncDirection FolderCompareView::defaultSyncDirection(const FolderCompareItem& i
 
 SyncDirection FolderCompareView::syncDirectionFor(const FolderCompareItem& item) const
 {
+    // 已通过同步拷贝变为一致的条目优先显示等号。
+    if (m_syncedPaths.contains(item.relativePath))
+        return SyncDirection::Equal;
     const auto it = m_syncOverrides.constFind(item.relativePath);
     if (it != m_syncOverrides.constEnd())
         return it.value();
     return defaultSyncDirection(item);
+}
+
+QTreeWidgetItem* FolderCompareView::nodeForItemIndex(int index) const
+{
+    if (index < 0)
+        return nullptr;
+    QTreeWidgetItemIterator it(m_tree);
+    while (*it) {
+        if ((*it)->data(0, Qt::UserRole).toInt() == index)
+            return *it;
+        ++it;
+    }
+    return nullptr;
+}
+
+void FolderCompareView::markItemSynchronized(const QString& relativePath,
+                                             QTreeWidgetItem* node)
+{
+    m_syncedPaths.insert(relativePath);
+    // 拷贝动作已落地，残留的手动方向覆盖不再有意义。
+    m_syncOverrides.remove(relativePath);
+    if (node)
+        updateSyncIcon(node);
 }
 
 void FolderCompareView::updateSyncIcon(QTreeWidgetItem* node)
@@ -962,6 +1037,7 @@ void FolderCompareView::updateSyncIcon(QTreeWidgetItem* node)
     case SyncDirection::LeftToRight: tip = tr("Copy to Right"); break;
     case SyncDirection::RightToLeft: tip = tr("Copy to Left"); break;
     case SyncDirection::Delete:      tip = tr("Delete both sides"); break;
+    case SyncDirection::Equal:       tip = tr("Synchronized"); break;
     case SyncDirection::None:        break;
     }
     node->setToolTip(kSyncColumn, tip);
@@ -994,7 +1070,10 @@ void FolderCompareView::showSyncMenu(const QPoint& pos, QTreeWidgetItem* node)
     deleteAction->setEnabled(hasLeft || hasRight);
     menu.addSeparator();
     QAction* doAction = menu.addAction(tr("Do it now!"));
-    doAction->setEnabled(direction != SyncDirection::None);
+    // 已同步（等号）或无需处理时没有可执行的动作。
+    doAction->setEnabled(direction == SyncDirection::LeftToRight
+                         || direction == SyncDirection::RightToLeft
+                         || direction == SyncDirection::Delete);
 
     QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
     if (!chosen)
@@ -1033,7 +1112,8 @@ void FolderCompareView::executeSyncAction(int index)
     if (item.isDirectory)
         return;
     const SyncDirection direction = syncDirectionFor(item);
-    if (direction == SyncDirection::None)
+    // None 无需处理；Equal 表示已经同步过，不再重复执行。
+    if (direction == SyncDirection::None || direction == SyncDirection::Equal)
         return;
 
     const QString relative = item.relativePath;
@@ -1093,11 +1173,11 @@ void FolderCompareView::executeSyncAction(int index)
         QMessageBox::warning(this, tr("Copy Failed"), error);
         return;
     }
-    m_syncOverrides.remove(relative);
     emit statusMessage(direction == SyncDirection::LeftToRight
                            ? tr("Copied to right: %1").arg(relative)
                            : tr("Copied to left: %1").arg(relative));
-    refresh();
+    // 拷贝成功后不自动刷新整树，只把该行方向图标换成等号。
+    markItemSynchronized(relative, nodeForItemIndex(index));
 }
 
 bool FolderCompareView::exportReport(ReportFormat format, const QString& path,
