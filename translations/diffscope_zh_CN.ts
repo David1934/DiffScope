@@ -1017,6 +1017,46 @@
         <translation>比较文件...</translation>
     </message>
     <message>
+        <location filename="../src/ui/MainWindow.cpp" line="134"/>
+        <source>Compare Text...</source>
+        <translation>比较文本...</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="335"/>
+        <source>Compare Text</source>
+        <translation>比较文本</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="528"/>
+        <source>Text Compare</source>
+        <translation>文本比较</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="505"/>
+        <source>Paste or type the text to compare here.</source>
+        <translation>在此粘贴或输入要比较的文本。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="514"/>
+        <source>&amp;Compare</source>
+        <translation>&amp;比较</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="526"/>
+        <source>Left text</source>
+        <translation>左侧文本</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="526"/>
+        <source>Right text</source>
+        <translation>右侧文本</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="529"/>
+        <source>(Text)</source>
+        <translation>（文本）</translation>
+    </message>
+    <message>
         <location filename="../src/ui/MainWindow.cpp" line="119"/>
         <source>Compare Folders...</source>
         <translation>比较文件夹...</translation>

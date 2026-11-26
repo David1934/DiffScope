@@ -42,6 +42,7 @@ protected:
 
 private slots:
     void pickAndCompareFiles();
+    void openTextCompare();
     void pickAndCompareFolders();
     void pickAndCompareImages();
     void pickAndCompareBinary();

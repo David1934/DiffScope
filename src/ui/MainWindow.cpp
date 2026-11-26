@@ -22,6 +22,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -46,15 +47,18 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPlainTextEdit>
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTextDocument>
 #include <QToolBar>
 #include <QUrl>
+#include <QVBoxLayout>
 #include "core/ReportWriter.h"
 
 namespace qwm {
@@ -126,6 +130,10 @@ void MainWindow::createMenus()
     QAction* action = fileMenu->addAction(tr("Compare Files..."));
     action->setShortcut(QKeySequence::Open);
     connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareFiles);
+
+    action = fileMenu->addAction(tr("Compare Text..."));
+    action->setShortcut(QKeySequence(tr("Ctrl+Shift+T")));
+    connect(action, &QAction::triggered, this, &MainWindow::openTextCompare);
 
     action = fileMenu->addAction(tr("Compare Folders..."));
     connect(action, &QAction::triggered, this, &MainWindow::pickAndCompareFolders);
@@ -323,6 +331,9 @@ void MainWindow::createMenus()
     QAction* filesAction = addIconAction(UiIcons::icon(UiIcons::OpenFile),
                                          tr("Compare Files"));
     connect(filesAction, &QAction::triggered, this, &MainWindow::pickAndCompareFiles);
+    QAction* textAction = addIconAction(UiIcons::icon(UiIcons::NewFile),
+                                        tr("Compare Text"));
+    connect(textAction, &QAction::triggered, this, &MainWindow::openTextCompare);
     QAction* foldersAction = addIconAction(UiIcons::folderIcon(), tr("Compare Folders"));
     connect(foldersAction, &QAction::triggered, this, &MainWindow::pickAndCompareFolders);
     toolbar->addSeparator();
@@ -478,6 +489,44 @@ void MainWindow::pickAndThreeWayFolders()
     if (right.isEmpty())
         return;
     openFolderCompare3(left, middle, right);
+}
+
+// 打开一对空白可编辑区域，供用户粘贴文本后做临时比较。
+void MainWindow::openTextCompare()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Compare Text"));
+    dialog.resize(900, 600);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* splitter = new QSplitter(Qt::Horizontal, &dialog);
+    auto* leftEdit = new QPlainTextEdit(splitter);
+    auto* rightEdit = new QPlainTextEdit(splitter);
+    leftEdit->setPlaceholderText(tr("Paste or type the text to compare here."));
+    rightEdit->setPlaceholderText(tr("Paste or type the text to compare here."));
+    splitter->addWidget(leftEdit);
+    splitter->addWidget(rightEdit);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
+    layout->addWidget(splitter, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    QPushButton* compareButton = buttons->addButton(tr("&Compare"),
+                                                    QDialogButtonBox::AcceptRole);
+    compareButton->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    auto* view = new FileCompareView;
+    view->setTexts(leftEdit->toPlainText(), rightEdit->toPlainText(),
+                   tr("Left text"), tr("Right text"));
+    connectView(view);
+    addView(view, tr("Text Compare"));
+    updatePathLabels(tr("(Text)"), tr("(Text)"));
 }
 
 bool MainWindow::openFileCompare(const QString& leftPath, const QString& rightPath)
