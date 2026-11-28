@@ -456,8 +456,16 @@ void FileCompareView::updateHighlightSelections()
     const QColor changedBg = Theme::color(QStringLiteral("diffModified"));
     const QColor movedBg = Theme::color(QStringLiteral("moved"));
     const QColor fillerBg = Theme::color(QStringLiteral("diffFiller"));
-    const QColor inlineLeft = Theme::color(QStringLiteral("inlineDiff"));
-    const QColor inlineRight = Theme::color(QStringLiteral("diffAdded")).darker(120);
+    // 行内差异：在主题色基础上提高饱和度并略微加深，使其比背景行更醒目。
+    const auto emphasize = [](QColor color) {
+        color = color.toHsv();
+        color.setHsv(color.hue(),
+                     qMin(255, color.saturation() + 80),
+                     qMax(0, color.value() - 25));
+        return color;
+    };
+    const QColor inlineLeft = emphasize(Theme::color(QStringLiteral("inlineDiff")));
+    const QColor inlineRight = emphasize(Theme::color(QStringLiteral("diffAdded")));
 
     QVector<DiffLineHighlight> leftHighlights;
     QVector<DiffLineHighlight> rightHighlights;
@@ -512,21 +520,25 @@ void FileCompareView::updateHighlightSelections()
             rightHighlights.append(h);
         }
 
-        if (block.isChange() && block.leftCount == 1 && block.rightCount == 1
-            && m_options.wordLevel) {
-            const QString leftText = block.leftStart < m_leftLines.size()
-                                         ? m_leftLines.at(block.leftStart)
-                                         : QString();
-            const QString rightText = block.rightStart < m_rightLines.size()
-                                          ? m_rightLines.at(block.rightStart)
-                                          : QString();
-            const IntralineDiff intraline =
-                DiffEngine::diffWords(leftText, rightText, m_options.ignoreCase,
-                                      ignoreWhitespace, m_options.charLevel);
-            if (!intraline.leftSpans.isEmpty())
-                m_leftPane->addInlineHighlight(start, intraline.leftSpans, inlineLeft);
-            if (!intraline.rightSpans.isEmpty())
-                m_rightPane->addInlineHighlight(start, intraline.rightSpans, inlineRight);
+        // 词级比较：逐行配对，支持多行修改块（左右各取相同行数）。
+        if (block.isChange() && m_options.wordLevel) {
+            const int pairs = qMin(block.leftCount, block.rightCount);
+            for (int i = 0; i < pairs; ++i) {
+                const int leftLine = block.leftStart + i;
+                const int rightLine = block.rightStart + i;
+                if (leftLine < 0 || rightLine < 0
+                    || leftLine >= m_leftLines.size() || rightLine >= m_rightLines.size()) {
+                    break;
+                }
+                const IntralineDiff intraline =
+                    DiffEngine::diffWords(m_leftLines.at(leftLine), m_rightLines.at(rightLine),
+                                          m_options.ignoreCase, ignoreWhitespace,
+                                          m_options.charLevel);
+                if (!intraline.leftSpans.isEmpty())
+                    m_leftPane->addInlineHighlight(start + i, intraline.leftSpans, inlineLeft);
+                if (!intraline.rightSpans.isEmpty())
+                    m_rightPane->addInlineHighlight(start + i, intraline.rightSpans, inlineRight);
+            }
         }
     }
 

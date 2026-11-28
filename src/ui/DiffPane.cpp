@@ -4,6 +4,7 @@
 #include "SyntaxHighlighter.h"
 #include "Theme.h"
 
+#include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -170,6 +171,8 @@ void DiffPane::addInlineHighlight(int line, const QVector<WordSpan>& spans,
         cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, span.length);
         selection.cursor = cursor;
         selection.format.setBackground(color);
+        // 差异字符加粗，进一步拉开与普通文字的视觉差异。
+        selection.format.setFontWeight(QFont::DemiBold);
         m_inlineSelections.append(selection);
     }
     rebuildExtraSelections();
@@ -183,7 +186,9 @@ void DiffPane::clearInlineHighlights()
 
 void DiffPane::rebuildExtraSelections()
 {
-    QList<QTextEdit::ExtraSelection> selections = m_inlineSelections;
+    // 整行底色必须先加入，行内差异后加入：
+    // ExtraSelection 按顺序合并格式，后者会覆盖前者的背景色。
+    QList<QTextEdit::ExtraSelection> selections;
 
     for (const DiffLineHighlight& highlight : m_highlights) {
         if (highlight.lineCount <= 0)
@@ -200,6 +205,8 @@ void DiffPane::rebuildExtraSelections()
             selections.append(selection);
         }
     }
+
+    selections.append(m_inlineSelections);
 
     setExtraSelections(selections);
 }
