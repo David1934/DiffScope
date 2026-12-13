@@ -172,6 +172,11 @@ public:
     QString lastFolderCompareLeft() const;
     QString lastFolderCompareRight() const;
     void setLastFolderComparePair(const QString& left, const QString& right);
+    // 最近使用的文件夹历史（最近优先），用于对话框下拉选择。
+    QStringList folderCompareLeftHistory() const;
+    void setFolderCompareLeftHistory(const QStringList& paths);
+    QStringList folderCompareRightHistory() const;
+    void setFolderCompareRightHistory(const QStringList& paths);
     bool backupFiles() const;
     QString pluginDirectory() const;
     bool pluginEnabled(const QString& name) const;

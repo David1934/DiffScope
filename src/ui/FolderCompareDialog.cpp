@@ -41,15 +41,19 @@ void FolderCompareDialog::buildUi()
     auto* foldersGroup = new QGroupBox(tr("Folders"), this);
     auto* foldersForm = new QFormLayout(foldersGroup);
 
-    auto makeFolderRow = [foldersGroup](QLineEdit** edit) {
+    auto makeFolderRow = [foldersGroup](QComboBox** combo) {
         auto* row = new QWidget(foldersGroup);
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
-        auto* lineEdit = new QLineEdit(row);
+        auto* folderCombo = new QComboBox(row);
+        // 可编辑：既能从历史下拉中选择，也能直接输入或粘贴路径。
+        folderCombo->setEditable(true);
+        folderCombo->setInsertPolicy(QComboBox::NoInsert);
+        folderCombo->setMaxVisibleItems(FOLDER_HISTORY_LIMIT);
         auto* browse = new QPushButton(tr("Browse..."), row);
-        rowLayout->addWidget(lineEdit, 1);
+        rowLayout->addWidget(folderCombo, 1);
         rowLayout->addWidget(browse);
-        *edit = lineEdit;
+        *combo = folderCombo;
         return qMakePair(row, browse);
     };
 
@@ -119,9 +123,22 @@ void FolderCompareDialog::buildUi()
 void FolderCompareDialog::loadFromSettings()
 {
     const Settings& settings = Settings::instance();
-    // 回填上一次比较的文件夹与选项。
-    m_leftEdit->setText(settings.lastFolderCompareLeft());
-    m_rightEdit->setText(settings.lastFolderCompareRight());
+    // 回填上一次比较的文件夹与选项；历史路径来自设置，最近使用的在最前。
+    m_leftEdit->clear();
+    m_leftEdit->addItems(settings.folderCompareLeftHistory());
+    const QString lastLeft = settings.lastFolderCompareLeft();
+    if (!lastLeft.isEmpty())
+        m_leftEdit->setCurrentText(lastLeft);
+    else if (m_leftEdit->count() > 0)
+        m_leftEdit->setCurrentIndex(0);
+
+    m_rightEdit->clear();
+    m_rightEdit->addItems(settings.folderCompareRightHistory());
+    const QString lastRight = settings.lastFolderCompareRight();
+    if (!lastRight.isEmpty())
+        m_rightEdit->setCurrentText(lastRight);
+    else if (m_rightEdit->count() > 0)
+        m_rightEdit->setCurrentIndex(0);
     m_recursive->setChecked(settings.folderRecursive());
     m_matchScope->setCurrentIndex(qBound(0, settings.folderMatchScope(), 3));
     for (const QString& name : settings.folderExcludedDirectories())
@@ -130,12 +147,12 @@ void FolderCompareDialog::loadFromSettings()
 
 QString FolderCompareDialog::leftFolder() const
 {
-    return m_leftEdit->text().trimmed();
+    return m_leftEdit->currentText().trimmed();
 }
 
 QString FolderCompareDialog::rightFolder() const
 {
-    return m_rightEdit->text().trimmed();
+    return m_rightEdit->currentText().trimmed();
 }
 
 QStringList FolderCompareDialog::excludedDirectories() const
@@ -149,17 +166,17 @@ QStringList FolderCompareDialog::excludedDirectories() const
 void FolderCompareDialog::browseLeft()
 {
     const QString directory = QFileDialog::getExistingDirectory(
-        this, tr("Select Left Folder"), m_leftEdit->text());
+        this, tr("Select Left Folder"), m_leftEdit->currentText());
     if (!directory.isEmpty())
-        m_leftEdit->setText(directory);
+        m_leftEdit->setCurrentText(directory);
 }
 
 void FolderCompareDialog::browseRight()
 {
     const QString directory = QFileDialog::getExistingDirectory(
-        this, tr("Select Right Folder"), m_rightEdit->text());
+        this, tr("Select Right Folder"), m_rightEdit->currentText());
     if (!directory.isEmpty())
-        m_rightEdit->setText(directory);
+        m_rightEdit->setCurrentText(directory);
 }
 
 void FolderCompareDialog::addExclusionNames(const QString& text)
@@ -213,6 +230,21 @@ void FolderCompareDialog::accept()
     }
 
     Settings& settings = Settings::instance();
+    // 维护最近使用的文件夹历史：去重、最近优先、保留 FOLDER_HISTORY_LIMIT 条。
+    QStringList leftHistory = settings.folderCompareLeftHistory();
+    leftHistory.removeAll(left);
+    leftHistory.prepend(left);
+    while (leftHistory.size() > FOLDER_HISTORY_LIMIT)
+        leftHistory.removeLast();
+    settings.setFolderCompareLeftHistory(leftHistory);
+
+    QStringList rightHistory = settings.folderCompareRightHistory();
+    rightHistory.removeAll(right);
+    rightHistory.prepend(right);
+    while (rightHistory.size() > FOLDER_HISTORY_LIMIT)
+        rightHistory.removeLast();
+    settings.setFolderCompareRightHistory(rightHistory);
+
     settings.setFolderRecursive(m_recursive->isChecked());
     settings.setFolderMatchScope(m_matchScope->currentIndex());
     settings.setFolderExcludedDirectories(excludedDirectories());

@@ -367,6 +367,28 @@ void Settings::setLastFolderComparePair(const QString& left, const QString& righ
     settings()->setValue(key(QStringLiteral("Folder"), QStringLiteral("LastRight")), right);
 }
 
+QStringList Settings::folderCompareLeftHistory() const
+{
+    return settings()->value(key(QStringLiteral("Folder"), QStringLiteral("LeftHistory")))
+        .toStringList();
+}
+
+void Settings::setFolderCompareLeftHistory(const QStringList& paths)
+{
+    settings()->setValue(key(QStringLiteral("Folder"), QStringLiteral("LeftHistory")), paths);
+}
+
+QStringList Settings::folderCompareRightHistory() const
+{
+    return settings()->value(key(QStringLiteral("Folder"), QStringLiteral("RightHistory")))
+        .toStringList();
+}
+
+void Settings::setFolderCompareRightHistory(const QStringList& paths)
+{
+    settings()->setValue(key(QStringLiteral("Folder"), QStringLiteral("RightHistory")), paths);
+}
+
 BackupOptions Settings::backupOptions() const
 {
     BackupOptions options;
