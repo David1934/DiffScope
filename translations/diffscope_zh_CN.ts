@@ -2608,4 +2608,32 @@
         <translation>选择右侧文件夹</translation>
     </message>
 </context>
+<context>
+    <name>FileCompareDialog</name>
+    <message>
+        <location filename="../src/ui/FileCompareDialog.cpp" line="40"/>
+        <source>Files</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FileCompareDialog.cpp" line="52"/>
+        <source>Left file:</source>
+        <translation>左侧文件：</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FileCompareDialog.cpp" line="61"/>
+        <source>Right file:</source>
+        <translation>右侧文件：</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FileCompareDialog.cpp" line="106"/>
+        <source>Both files must be specified.</source>
+        <translation>必须同时指定两个文件。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/FileCompareDialog.cpp" line="111"/>
+        <source>File does not exist: %1</source>
+        <translation>文件不存在：%1</translation>
+    </message>
+</context>
 </TS>

@@ -3,6 +3,7 @@
 #include "MainWindow.h"
 
 #include "BinaryCompareView.h"
+#include "FileCompareDialog.h"
 #include "FileCompareView.h"
 #include "FolderCompareDialog.h"
 #include "FolderCompareView.h"
@@ -403,13 +404,10 @@ QString MainWindow::pickDirectory(const QString& title)
 
 void MainWindow::pickAndCompareFiles()
 {
-    const QString left = pickFile(tr("Select Left File"));
-    if (left.isEmpty())
+    FileCompareDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted)
         return;
-    const QString right = pickFile(tr("Select Right File"));
-    if (right.isEmpty())
-        return;
-    openFileCompare(left, right);
+    openFileCompare(dialog.leftFile(), dialog.rightFile());
 }
 
 void MainWindow::pickAndCompareFolders()

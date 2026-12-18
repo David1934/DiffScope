@@ -66,6 +66,7 @@ set(QWM_UI_SOURCES
     src/ui/BinaryCompareView.cpp
     src/ui/DiffPane.cpp
     src/ui/FileCompareView.cpp
+    src/ui/FileCompareDialog.cpp
     src/ui/FolderCompareDialog.cpp
     src/ui/FolderCompareView.cpp
     src/ui/ImageCompareView.cpp
@@ -83,6 +84,7 @@ set(QWM_UI_HEADERS
     src/ui/BinaryCompareView.h
     src/ui/DiffPane.h
     src/ui/FileCompareView.h
+    src/ui/FileCompareDialog.h
     src/ui/FolderCompareDialog.h
     src/ui/FolderCompareView.h
     src/ui/ImageCompareView.h
