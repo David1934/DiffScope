@@ -109,6 +109,11 @@
         <translation>无法复制文件：%1</translation>
     </message>
     <message>
+        <location filename="../src/ui/FolderCompareView.cpp" line="123"/>
+        <source>Cannot read file: %1</source>
+        <translation>无法读取文件：%1</translation>
+    </message>
+    <message>
         <location filename="../src/ui/FolderCompareView.cpp" line="86"/>
         <source>Source file does not exist: %1</source>
         <translation>源文件不存在：%1</translation>

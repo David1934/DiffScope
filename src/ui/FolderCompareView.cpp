@@ -112,6 +112,47 @@ QIcon syncDirectionIcon(SyncDirection direction)
     return QIcon(pixmap);
 }
 
+// 覆盖写入单个文件。
+// 优先直接打开目标文件截断写入：部分共享目录（如 Samba/CIFS 映射盘）允许写文件
+// 但拒绝删除已存在的文件，此时“先删除再复制”会失败，而覆盖写入可以成功。
+bool copyFileOverwrite(const QString& source, const QString& target, QString* error)
+{
+    QFile sourceFile(source);
+    if (!sourceFile.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QObject::tr("Cannot read file: %1").arg(source);
+        return false;
+    }
+
+    QFile targetFile(target);
+    if (!targetFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        // 回退到“删除后复制”，适用于目标文件带只读属性等场景。
+        if (!QFile::exists(target) || !QFile::remove(target)
+            || !QFile::copy(source, target)) {
+            if (error)
+                *error = QObject::tr("Cannot copy file: %1").arg(target);
+            return false;
+        }
+        return true;
+    }
+
+    while (!sourceFile.atEnd()) {
+        const QByteArray chunk = sourceFile.read(1024 * 1024);
+        if (chunk.isEmpty() && sourceFile.error() != QFileDevice::NoError) {
+            if (error)
+                *error = QObject::tr("Cannot read file: %1").arg(source);
+            return false;
+        }
+        if (targetFile.write(chunk) != chunk.size()) {
+            if (error)
+                *error = QObject::tr("Cannot copy file: %1").arg(target);
+            return false;
+        }
+    }
+    targetFile.close();
+    return true;
+}
+
 bool copyDirectoryContents(const QString& source, const QString& target, QString* error)
 {
     QDir sourceDir(source);
@@ -130,16 +171,8 @@ bool copyDirectoryContents(const QString& source, const QString& target, QString
             if (!copyDirectoryContents(entry.absoluteFilePath(), destination, error))
                 return false;
         } else {
-            if (QFile::exists(destination) && !QFile::remove(destination)) {
-                if (error)
-                    *error = QObject::tr("Cannot overwrite file: %1").arg(destination);
+            if (!copyFileOverwrite(entry.absoluteFilePath(), destination, error))
                 return false;
-            }
-            if (!QFile::copy(entry.absoluteFilePath(), destination)) {
-                if (error)
-                    *error = QObject::tr("Cannot copy file: %1").arg(destination);
-                return false;
-            }
         }
     }
     return true;
@@ -156,16 +189,8 @@ bool copyPath(const QString& source, const QString& target, QString* error)
     if (info.isDir())
         return copyDirectoryContents(source, target, error);
 
-    if (QFile::exists(target) && !QFile::remove(target)) {
-        if (error)
-            *error = QObject::tr("Cannot overwrite file: %1").arg(target);
+    if (!copyFileOverwrite(source, target, error))
         return false;
-    }
-    if (!QFile::copy(source, target)) {
-        if (error)
-            *error = QObject::tr("Cannot copy file: %1").arg(target);
-        return false;
-    }
     return true;
 }
 

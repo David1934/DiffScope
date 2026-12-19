@@ -42,6 +42,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMdiArea>
+#include <QPointer>
 #include <QMdiSubWindow>
 #include <QMessageBox>
 #include <QMimeData>
@@ -678,6 +679,10 @@ void MainWindow::dispatchPaths(const QString& leftPath, const QString& rightPath
 
 void MainWindow::addView(QWidget* view, const QString& title)
 {
+    // 记录打开前处于激活状态的子窗口：新视图关闭后应回到这个视图，
+    // 而不是 QMdiArea 默认切换到的第一个标签页。
+    QPointer<QMdiSubWindow> previous = m_mdi->activeSubWindow();
+
     QMdiSubWindow* sub = m_mdi->addSubWindow(view);
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->setWindowTitle(title);
@@ -685,6 +690,14 @@ void MainWindow::addView(QWidget* view, const QString& title)
     sub->resize(qMax(640, width() - 120), qMax(420, height() - 160));
     sub->show();
     m_mdi->setActiveSubWindow(sub);
+
+    if (previous && previous != sub) {
+        connect(sub, &QObject::destroyed, this, [this, previous]() {
+            if (previous && m_mdi->subWindowList().contains(previous.data()))
+                m_mdi->setActiveSubWindow(previous.data());
+        });
+    }
+
     connect(sub, &QObject::destroyed, this, &MainWindow::updateWindowTitle);
     updateWindowTitle();
 }
