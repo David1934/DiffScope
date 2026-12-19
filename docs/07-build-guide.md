@@ -4,7 +4,7 @@
 以下步骤全部在命令行完成，**不需要安装 Visual Studio**。
 
 > 统一约定：源码根目录记为 `DiffScope/`，所有命令都在该目录下执行。
-> 产物名称为 `diffscope`（Windows 为 `diffscope.exe`，macOS 为 `DiffScope.app`）。
+> 产物名称为 `DiffScope`（Windows 为 `DiffScope.exe`，macOS 为 `DiffScope.app`）。
 
 ---
 
@@ -79,7 +79,7 @@ cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release -j
 ```
 
-产物：`build/release/diffscope.exe`。
+产物：`build/release/DiffScope.exe`。
 
 ### 2.5 配置与编译（Debug）
 
@@ -90,22 +90,22 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/debug -j
 ```
 
-产物：`build/debug/diffscope.exe`。
+产物：`build/debug/DiffScope.exe`。
 
 ### 2.6 运行与打包
 
 在 MSYS2 UCRT64 终端里可直接运行（终端已包含 Qt 的 DLL 搜索路径）：
 
 ```bash
-./build/release/diffscope.exe --help
+./build/release/DiffScope.exe --help
 ```
 
 要分发给没有装 Qt 的机器，使用 `windeployqt` 收集依赖：
 
 ```bash
 mkdir -p dist/diffscope
-cp build/release/diffscope.exe dist/diffscope/
-windeployqt --release --compiler-runtime dist/diffscope/diffscope.exe
+cp build/release/DiffScope.exe dist/diffscope/
+windeployqt --release --compiler-runtime dist/diffscope/DiffScope.exe
 ```
 
 若启动时提示缺少 `libstdc++-6.dll`、`libgcc_s_seh-1.dll` 或 `libwinpthread-1.dll`，
@@ -169,13 +169,13 @@ cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/debug -j$(nproc)
 ```
 
-产物：`build/release/diffscope`、`build/debug/diffscope`。
+产物：`build/release/DiffScope`、`build/debug/DiffScope`。
 
 ### 3.3 运行
 
 ```bash
-./build/release/diffscope --help
-./build/release/diffscope 左侧文件 右侧文件
+./build/release/DiffScope --help
+./build/release/DiffScope 左侧文件 右侧文件
 ```
 
 Qt 动态库由系统包管理器维护，无需额外部署；分发二进制时要求目标机器安装
@@ -199,9 +199,9 @@ make -j$(nproc)
   ```
 - 在 Wayland 桌面出现异常时，可强制走 X11：
   ```bash
-  QT_QPA_PLATFORM=xcb ./build/release/diffscope
+  QT_QPA_PLATFORM=xcb ./build/release/DiffScope
   ```
-- 排查插件加载：`QT_DEBUG_PLUGINS=1 ./build/release/diffscope`。
+- 排查插件加载：`QT_DEBUG_PLUGINS=1 ./build/release/DiffScope`。
 
 ---
 
@@ -273,8 +273,8 @@ make -j$(sysctl -n hw.ncpu)
 
 | 平台 | 可执行文件 |
 | --- | --- |
-| Windows | `build/release/diffscope.exe` |
-| Linux | `build/release/diffscope` |
+| Windows | `build/release/DiffScope.exe` |
+| Linux | `build/release/DiffScope` |
 | macOS | `build/release/DiffScope.app` |
 
 编译成功后做三项快速验证：

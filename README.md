@@ -94,9 +94,9 @@ macOS 构建、windeployqt 打包与常见问题见
 ## 命令行
 
 ```
-diffscope [选项] <左侧> <右侧>
-diffscope --merge <base> <左侧> <右侧>
-diffscope --project <项目文件>
+DiffScope [选项] <左侧> <右侧>
+DiffScope --merge <base> <左侧> <右侧>
+DiffScope --project <项目文件>
 ```
 
 | 选项 | 说明 |

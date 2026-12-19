@@ -261,13 +261,13 @@
     </message>
     <message>
         <location filename="../src/main.cpp" line="23"/>
-        <source>  diffscope [options] &lt;left&gt; &lt;right&gt;&#xa;</source>
-        <translation>  diffscope [選項] &lt;左側&gt; &lt;右側&gt;&#xa;</translation>
+        <source>  DiffScope [options] &lt;left&gt; &lt;right&gt;&#xa;</source>
+        <translation>  DiffScope [選項] &lt;左側&gt; &lt;右側&gt;&#xa;</translation>
     </message>
     <message>
         <location filename="../src/main.cpp" line="24"/>
-        <source>  diffscope [options] --merge &lt;base&gt; &lt;left&gt; &lt;right&gt;&#xa;&#xa;</source>
-        <translation>  diffscope [選項] --merge &lt;base&gt; &lt;左側&gt; &lt;右側&gt;&#xa;&#xa;</translation>
+        <source>  DiffScope [options] --merge &lt;base&gt; &lt;left&gt; &lt;right&gt;&#xa;&#xa;</source>
+        <translation>  DiffScope [選項] --merge &lt;base&gt; &lt;左側&gt; &lt;右側&gt;&#xa;&#xa;</translation>
     </message>
     <message>
         <location filename="../src/main.cpp" line="25"/>
@@ -1242,11 +1242,6 @@
         <translation>關於 DiffScope</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="258"/>
-        <source>About Qt</source>
-        <translation>關於 Qt</translation>
-    </message>
-    <message>
         <location filename="../src/ui/MainWindow.cpp" line="261"/>
         <source>Main Toolbar</source>
         <translation>主工具欄</translation>
@@ -1690,6 +1685,42 @@
         <location filename="../src/ui/MainWindow.cpp" line="1201"/>
         <source>There are unsaved changes. Exit anyway?</source>
         <translation>還有未儲存的修改，確定要退出嗎？</translation>
+    </message>
+    <message>
+        <source>A cross-platform file and folder comparison tool based on Qt</source>
+        <translation>基於 Qt 的跨平台檔案與資料夾比較工具</translation>
+    </message>
+    <message>
+        <source>Version %1</source>
+        <translation>版本 %1</translation>
+    </message>
+    <message>
+        <source>Qt %1 · %2</source>
+        <translation>Qt %1 · %2</translation>
+    </message>
+    <message>
+        <source>OK</source>
+        <translation>確定</translation>
+    </message>
+    <message>
+        <source>Copy Version Info</source>
+        <translation>複製版本資訊</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>已複製</translation>
+    </message>
+    <message>
+        <source>Project homepage:</source>
+        <translation>專案首頁：</translation>
+    </message>
+    <message>
+        <source>License GPL-2.0-or-later · Thanks to the WinMerge and Qt projects.</source>
+        <translation>授權條款 GPL-2.0-or-later · 感謝 WinMerge 與 Qt 專案</translation>
+    </message>
+    <message>
+        <source>This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License version 2 or later, without any warranty.</source>
+        <translation>本程式為自由軟體；您可以依據 GNU 通用公共授權條款第 2 版或更新版本再散布及/或修改它，且不提供任何擔保。</translation>
     </message>
 </context>
 <context>

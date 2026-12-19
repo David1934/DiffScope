@@ -2,15 +2,15 @@
 # DiffScope - qmake 工程文件
 #
 # 用法：
-#   qmake diffscope.pro "CONFIG+=debug"    -> build/debug/diffscope
-#   qmake diffscope.pro "CONFIG+=release"  -> build/release/diffscope
+#   qmake diffscope.pro "CONFIG+=debug"    -> build/debug/DiffScope
+#   qmake diffscope.pro "CONFIG+=release"  -> build/release/DiffScope
 #
 # 或者在 Qt Creator 中分别选择 Debug / Release 构建套件，工程会自动
 # 生成到 build/debug 与 build/release 两个目录，互不覆盖。
 # ---------------------------------------------------------------------------
 
 TEMPLATE = app
-TARGET   = diffscope
+TARGET   = DiffScope
 
 QT += widgets printsupport network concurrent
 
@@ -138,7 +138,6 @@ win32-g++ {
 
 macx {
     # 使用 Qt 默认 Info.plist；如需自定义可设置 QMAKE_INFO_PLIST。
-    TARGET = DiffScope
     CONFIG += app_bundle
 }
 

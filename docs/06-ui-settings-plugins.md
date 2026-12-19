@@ -36,7 +36,7 @@
 | 编辑 | 查找 `Ctrl+F`、查找下一个 `F3`、下一个差异 `F7`、上一个差异 `Shift+F7`、复制左侧到右侧 `Alt+Right`、复制右侧到左侧 `Alt+Left`、书签 `F2` / `Ctrl+F2` / `Shift+F2`、外部编辑器 `Ctrl+E` |
 | 视图 | 选项 `Ctrl+,`、主题（浅色 / 深色 / 跟随系统）、资源管理器右键菜单安装/移除 |
 | 窗口 | 层叠、平铺、关闭当前标签 `Ctrl+W`、关闭所有标签 |
-| 帮助 | 关于 DiffScope、关于 Qt |
+| 帮助 | 关于 DiffScope |
 
 主工具栏为纯图标（`Qt::ToolButtonIconOnly`，24px），图标取自 WinMerge 官方
 `ToolbarEnabled32.png` 精灵图，由 `UiIcons` 按 32px 单元裁切并生成 24/32px

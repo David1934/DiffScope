@@ -114,6 +114,8 @@ add_executable(diffscope
     ${QWM_RESOURCES}
 )
 
+set_target_properties(diffscope PROPERTIES OUTPUT_NAME "DiffScope")
+
 target_include_directories(diffscope PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(diffscope PRIVATE
@@ -152,7 +154,6 @@ if(WIN32)
     target_sources(diffscope PRIVATE resources/diffscope.rc)
 elseif(APPLE)
     set_target_properties(diffscope PROPERTIES
-        OUTPUT_NAME "DiffScope"
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_GUI_IDENTIFIER "org.diffscope.DiffScope"
     )

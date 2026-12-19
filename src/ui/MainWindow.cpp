@@ -21,6 +21,7 @@
 #include <QActionGroup>
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -31,6 +32,9 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -56,8 +60,10 @@
 #include <QSaveFile>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QSysInfo>
 #include <QTabBar>
 #include <QTextDocument>
+#include <QTimer>
 #include <QToolBar>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -117,8 +123,13 @@ void MainWindow::createUi()
     m_mdi->setTabsClosable(true);
     m_mdi->setTabsMovable(true);
     m_mdi->setDocumentMode(true);
-    if (QTabBar* tabs = m_mdi->findChild<QTabBar*>())
+    if (QTabBar* tabs = m_mdi->findChild<QTabBar*>()) {
         tabs->setElideMode(Qt::ElideLeft);
+        // 当前标签用粗体显示，便于在多个比较窗口之间快速识别当前窗口。
+        tabs->setStyleSheet(QStringLiteral(
+            "QTabBar::tab:selected { font-weight: bold; }"
+            "QTabBar::tab:!selected { font-weight: normal; }"));
+    }
     setCentralWidget(m_mdi);
 
     connect(m_mdi, &QMdiArea::subWindowActivated, this,
@@ -315,8 +326,6 @@ void MainWindow::createMenus()
     QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
     action = helpMenu->addAction(tr("About DiffScope"));
     connect(action, &QAction::triggered, this, &MainWindow::showAbout);
-    action = helpMenu->addAction(tr("About Qt"));
-    connect(action, &QAction::triggered, qApp, &QApplication::aboutQt);
 
     auto* toolbar = addToolBar(tr("Main Toolbar"));
     toolbar->setObjectName(QStringLiteral("MainToolBar"));
@@ -1264,13 +1273,131 @@ void MainWindow::setThemeMode(ThemeMode mode)
 
 void MainWindow::showAbout()
 {
-    QMessageBox::about(
-        this, tr("About DiffScope"),
-        tr("<h3>DiffScope</h3>")
-        + tr("<p>A cross-platform Qt reimplementation of WinMerge.</p>")
-        + tr("<p>Supports text, folder, table, image and binary comparison, plus three-way merge; "
-             "provides patches, reports, filters, plugins and multi-language syntax highlighting.</p>")
-        + tr("<p>License: GPL-2.0-or-later.</p>"));
+    // 经典双栏布局：左侧图标 + 产品信息，右侧竖排按钮，下方项目主页分组，
+    // 底部为许可证与致谢说明。颜色尽量取自调色板，以便适配深色主题。
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("About DiffScope"));
+    dialog.setWindowIcon(windowIcon());
+    dialog.resize(560, 360);
+
+    // 平台信息：Qt 版本 + 操作系统 + CPU 架构，用于界面展示与“复制版本信息”。
+    QString architecture = QSysInfo::currentCpuArchitecture();
+    if (architecture == QLatin1String("x86_64"))
+        architecture = QStringLiteral("x64");
+    else if (architecture == QLatin1String("i386"))
+        architecture = QStringLiteral("x86");
+    else if (architecture == QLatin1String("arm64"))
+        architecture = QStringLiteral("ARM64");
+    const QString qtVersion = QString::fromLatin1(qVersion());
+    const QString platformText =
+        QStringLiteral("%1 %2").arg(QSysInfo::prettyProductName(), architecture);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(16, 16, 16, 12);
+    layout->setSpacing(10);
+
+    auto* header = new QHBoxLayout;
+    header->setSpacing(16);
+
+    auto* logo = new QLabel(&dialog);
+    QIcon logoIcon(QStringLiteral(":/icons/app.ico"));
+    if (logoIcon.isNull())
+        logoIcon = QIcon(QStringLiteral(":/icons/app.svg"));
+    logo->setPixmap(logoIcon.pixmap(72, 72));
+    logo->setFixedSize(72, 72);
+    logo->setAlignment(Qt::AlignCenter);
+    header->addWidget(logo, 0, Qt::AlignVCenter);
+
+    auto* info = new QVBoxLayout;
+    info->setSpacing(2);
+
+    auto* name = new QLabel(QStringLiteral("DiffScope"), &dialog);
+    QFont nameFont = name->font();
+    nameFont.setPixelSize(23);
+    nameFont.setBold(true);
+    name->setFont(nameFont);
+    info->addWidget(name);
+
+    auto* tagline = new QLabel(
+        tr("A cross-platform file and folder comparison tool based on Qt"), &dialog);
+    tagline->setWordWrap(true);
+    QPalette secondaryPalette = tagline->palette();
+    secondaryPalette.setColor(QPalette::WindowText,
+                              secondaryPalette.color(QPalette::PlaceholderText));
+    tagline->setPalette(secondaryPalette);
+    info->addWidget(tagline);
+
+    info->addSpacing(7);
+    info->addWidget(new QLabel(
+        tr("Version %1").arg(QApplication::applicationVersion()), &dialog));
+    info->addWidget(new QLabel(tr("Qt %1 · %2").arg(qtVersion, platformText), &dialog));
+    info->addWidget(new QLabel(QStringLiteral("(C) 2026 David Chen"), &dialog));
+    header->addLayout(info, 1);
+
+    auto* buttons = new QVBoxLayout;
+    buttons->setSpacing(7);
+    auto* okButton = new QPushButton(tr("OK"), &dialog);
+    okButton->setDefault(true);
+    okButton->setMinimumWidth(104);
+    auto* copyButton = new QPushButton(tr("Copy Version Info"), &dialog);
+    copyButton->setMinimumWidth(104);
+    buttons->addWidget(okButton);
+    buttons->addWidget(copyButton);
+    buttons->addStretch(1);
+    header->addLayout(buttons);
+
+    layout->addLayout(header);
+
+    // 项目主页：带边框分组，链接交给系统默认浏览器打开。
+    auto* homeBox = new QFrame(&dialog);
+    homeBox->setFrameShape(QFrame::StyledPanel);
+    homeBox->setFrameShadow(QFrame::Plain);
+    auto* homeLayout = new QVBoxLayout(homeBox);
+    homeLayout->setContentsMargins(10, 7, 10, 7);
+    homeLayout->setSpacing(3);
+    homeLayout->addWidget(new QLabel(tr("Project homepage:"), homeBox));
+    auto* linkLabel = new QLabel(
+        QStringLiteral("<a href=\"https://github.com/David1934/DiffScope\">"
+                       "github.com/David1934/DiffScope</a>"),
+        homeBox);
+    linkLabel->setOpenExternalLinks(true);
+    linkLabel->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    homeLayout->addWidget(linkLabel);
+    layout->addWidget(homeBox);
+
+    auto* note = new QLabel(
+        tr("License GPL-2.0-or-later · Thanks to the WinMerge and Qt projects.")
+            + QLatin1Char('\n')
+            + tr("This program is free software; you can redistribute it and/or modify it "
+                 "under the terms of the GNU General Public License version 2 or later, "
+                 "without any warranty."),
+        &dialog);
+    note->setWordWrap(true);
+    QFont noteFont = note->font();
+    noteFont.setPixelSize(11);
+    note->setFont(noteFont);
+    QPalette notePalette = note->palette();
+    notePalette.setColor(QPalette::WindowText,
+                         notePalette.color(QPalette::PlaceholderText));
+    note->setPalette(notePalette);
+    layout->addWidget(note);
+
+    connect(okButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(copyButton, &QPushButton::clicked, &dialog,
+            [this, copyButton, qtVersion, platformText]() {
+                const QString text =
+                    QStringLiteral("DiffScope %1\nQt %2\n%3\nGPL-2.0-or-later\n"
+                                   "https://github.com/David1934/DiffScope")
+                        .arg(QApplication::applicationVersion(), qtVersion, platformText);
+                QApplication::clipboard()->setText(text);
+                // 短暂反馈，避免用户不确定是否复制成功。
+                copyButton->setText(tr("Copied"));
+                QTimer::singleShot(1500, copyButton, [this, copyButton]() {
+                    copyButton->setText(tr("Copy Version Info"));
+                });
+            });
+
+    dialog.exec();
 }
 
 void MainWindow::closeAllWindows()
