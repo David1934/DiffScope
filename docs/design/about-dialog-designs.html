@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DiffScope — About 对话框设计方案</title>
+<style>
+  :root{
+    --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb;
+    --blue:#0f4c81; --green:#2e7d32; --red:#c62828;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; padding:40px 24px 64px;
+    background:#eef1f5;
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    color:var(--ink);
+  }
+  h1{font-size:22px;margin:0 0 6px;font-weight:600;letter-spacing:.2px;}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 28px;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:32px;max-width:1380px;margin:0 auto;}
+  .item{display:flex;flex-direction:column;gap:12px;}
+  .badge{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#0f4c81;}
+  .badge i{display:inline-flex;width:22px;height:22px;border-radius:6px;background:#0f4c81;color:#fff;font-style:normal;font-size:12px;align-items:center;justify-content:center;}
+  .notes{font-size:12.5px;color:var(--muted);line-height:1.7;}
+  .notes b{color:#374151;font-weight:600;}
+
+  /* ===== 窗口外框 ===== */
+  .win{
+    background:#fff;border:1px solid #d7dce3;border-radius:8px;overflow:hidden;
+    box-shadow:0 18px 40px -18px rgba(15,23,42,.35);
+    font-size:12.5px;
+  }
+  .tbar{
+    display:flex;align-items:center;justify-content:space-between;
+    height:32px;padding:0 10px 0 12px;background:#fff;border-bottom:1px solid #eceff3;
+    font-size:12px;color:#4b5563;
+  }
+  .tbar .dots{display:flex;gap:14px;color:#9aa3af;font-size:13px;}
+
+  /* ===== 方案 A：现代卡片 ===== */
+  .a-body{padding:24px 26px 20px;}
+  .a-head{display:flex;gap:18px;align-items:center;}
+  .a-head .name{font-size:24px;font-weight:700;letter-spacing:.3px;color:#0f2440;}
+  .a-head .ver{font-size:11px;font-weight:600;color:#0f4c81;background:#e8f0f8;border-radius:99px;padding:3px 9px;margin-left:10px;vertical-align:3px;}
+  .a-head .tag{margin-top:4px;color:var(--muted);font-size:12.5px;}
+  .a-rule{height:1px;background:var(--line);margin:18px 0;}
+  .a-info{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px;}
+  .a-info .k{color:#94a3b8;font-size:11px;letter-spacing:.4px;text-transform:uppercase;}
+  .a-info .v{margin-top:2px;font-size:12.5px;color:#1f2937;}
+  .a-link{margin-top:16px;font-size:12.5px;color:#0f4c81;}
+  .a-link a{color:#0f4c81;text-decoration:none;border-bottom:1px solid #b9cfe4;}
+  .a-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:20px;}
+  .btn{border:1px solid #cfd6de;background:#fff;color:#374151;border-radius:6px;padding:6px 16px;font-size:12.5px;}
+  .btn.primary{background:#0f4c81;border-color:#0f4c81;color:#fff;font-weight:600;}
+
+  /* ===== 方案 B：经典双栏 ===== */
+  .b-win{background:#f2f2f2;border-radius:4px;}
+  .b-body{padding:16px 16px 12px;display:flex;gap:16px;}
+  .b-left{flex:1;display:flex;gap:16px;align-items:center;}
+  .b-info .name{font-size:23px;font-weight:700;letter-spacing:.4px;color:#16283d;line-height:1.1;}
+  .b-info .tagline{font-size:12px;color:#4b5563;margin-top:6px;}
+  .b-info .ver{font-size:12px;margin-top:9px;}
+  .b-info .meta{font-size:12px;color:#555;margin-top:2px;}
+  .b-btns{display:flex;flex-direction:column;gap:7px;width:104px;}
+  .b-btns .btn{width:100%;border-radius:3px;background:#fdfdfd;padding:5px 0;text-align:center;}
+  .b-group{border:1px solid #b9bfc6;background:#fff;margin:3px 16px 10px;padding:7px 10px;}
+  .b-group .lbl{font-size:12px;color:#333;}
+  .b-group .lnk{color:#1a3e8c;text-decoration:underline;font-size:12px;}
+  .b-group .row{margin-top:3px;font-size:12px;color:#444;}
+  .b-note{font-size:11px;color:#666;padding:0 16px 12px;line-height:1.6;}
+
+  /* ===== 方案 C：横幅 ===== */
+  .c-body{padding:0;}
+  .c-banner{
+    background:linear-gradient(115deg,#0b3557 0%,#0f4c81 45%,#17789c 100%);
+    color:#fff;padding:22px 24px;display:flex;align-items:center;gap:18px;
+  }
+  .c-banner .name{font-size:26px;font-weight:700;letter-spacing:.5px;}
+  .c-banner .v{margin-top:2px;font-size:12px;color:#c8dff0;}
+  .c-banner .spark{position:relative;}
+  .c-main{padding:18px 24px 8px;}
+  .c-main p{margin:0 0 10px;font-size:12.5px;line-height:1.7;color:#374151;}
+  .c-facts{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 14px;}
+  .pill{font-size:11.5px;color:#0f4c81;background:#eaf2f9;border:1px solid #d5e4f1;border-radius:99px;padding:2px 10px;}
+  .c-foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:12px 24px;}
+  .c-foot .mid{font-size:12.5px;color:#0f4c81;}
+  .c-foot .mid a{color:#0f4c81;text-decoration:none;border-bottom:1px solid #b9cfe4;}
+  .c-copy{font-size:10.5px;color:#9aa3af;text-align:center;padding:0 24px 12px;}
+</style>
+</head>
+<body>
+<h1>DiffScope · About 对话框设计方案</h1>
+<p class="sub">三套静态设计稿（非最终实现）。窗口尺寸约 520 × 360，实际 Qt 实现将按所选方案用 QDialog + 样式表落地。</p>
+
+<div class="grid">
+
+  <!-- ============ A ============ -->
+  <div class="item">
+    <div class="badge"><i>A</i>现代卡片（推荐）</div>
+    <div class="win">
+      <div class="tbar"><span>About DiffScope</span><span class="dots">— □ ✕</span></div>
+      <div class="a-body">
+        <div class="a-head">
+          <svg width="58" height="58" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="4" y="6" width="24" height="52" rx="4" fill="#0f4c81"/>
+            <rect x="36" y="6" width="24" height="52" rx="4" fill="#e8eef5"/>
+            <rect x="9" y="14" width="14" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="9" y="22" width="14" height="3.6" rx="1.8" fill="#c62828"/>
+            <rect x="9" y="30" width="14" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="9" y="38" width="10" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="41" y="14" width="14" height="3.6" rx="1.8" fill="#b9c6d2"/>
+            <rect x="41" y="22" width="14" height="3.6" rx="1.8" fill="#2e7d32"/>
+            <rect x="41" y="30" width="14" height="3.6" rx="1.8" fill="#b9c6d2"/>
+            <rect x="41" y="38" width="10" height="3.6" rx="1.8" fill="#b9c6d2"/>
+            <path d="M29 26 l6 0 l-2.4 -3 M29 34 l-6 0 l2.4 -3" stroke="#94a3b8" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <div>
+            <div><span class="name">DiffScope</span><span class="ver">v1.0.0</span></div>
+            <div class="tag">基于 Qt 6 的跨平台文件与文件夹比较工具</div>
+          </div>
+        </div>
+        <div class="a-rule"></div>
+        <div class="a-info">
+          <div><div class="k">版本</div><div class="v">1.0.0</div></div>
+          <div><div class="k">Qt 版本</div><div class="v">Qt 6.x</div></div>
+          <div><div class="k">平台</div><div class="v">Windows x64</div></div>
+          <div><div class="k">许可证</div><div class="v">GPL-2.0-or-later</div></div>
+        </div>
+        <div class="a-link">项目主页：<a href="#">github.com/David1934/DiffScope</a></div>
+        <div class="a-foot">
+          <button class="btn">复制版本信息</button>
+          <button class="btn primary">确定</button>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <b>特点</b>：白底、大 logo、版本胶囊、2×2 信息网格，信息密度低、可读性最好。<br>
+      <b>优点</b>：现代、干净，与 Windows 11 风格一致；链接与“复制版本信息”便于反馈问题。<br>
+      <b>缺点</b>：与参考图的“老派对话框”气质差异较大。
+    </div>
+  </div>
+
+  <!-- ============ B ============ -->
+  <div class="item">
+    <div class="badge"><i>B</i>经典双栏（按反馈调整，待确认）</div>
+    <div class="win b-win">
+      <div class="tbar"><span>About DiffScope</span><span class="dots">— □ ✕</span></div>
+      <div class="b-body">
+        <div class="b-left">
+          <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="4" y="6" width="24" height="52" rx="4" fill="#0f4c81"/>
+            <rect x="36" y="6" width="24" height="52" rx="4" fill="#dfe7ef"/>
+            <rect x="9" y="14" width="14" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="9" y="22" width="14" height="3.6" rx="1.8" fill="#c62828"/>
+            <rect x="9" y="30" width="14" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="9" y="38" width="10" height="3.6" rx="1.8" fill="#9fc0da"/>
+            <rect x="41" y="14" width="14" height="3.6" rx="1.8" fill="#b6c2cf"/>
+            <rect x="41" y="22" width="14" height="3.6" rx="1.8" fill="#2e7d32"/>
+            <rect x="41" y="30" width="14" height="3.6" rx="1.8" fill="#b6c2cf"/>
+            <rect x="41" y="38" width="10" height="3.6" rx="1.8" fill="#b6c2cf"/>
+          </svg>
+          <div class="b-info">
+            <div class="name">DiffScope</div>
+            <div class="tagline">基于 Qt 的跨平台文件与文件夹比较工具</div>
+            <div class="ver">Version 1.0.0</div>
+            <div class="meta">Qt 6 · Windows x64</div>
+            <div class="meta">(C) 2026 David Chen</div>
+          </div>
+        </div>
+        <div class="b-btns">
+          <button class="btn">确定</button>
+          <button class="btn">复制版本信息</button>
+        </div>
+      </div>
+      <div class="b-group">
+        <div class="lbl">项目主页：</div>
+        <div class="row"><span class="lnk">github.com/David1934/DiffScope</span></div>
+      </div>
+      <div class="b-note">
+        许可证 GPL-2.0-or-later · 致谢 WinMerge 与 Qt 项目<br>
+        本程序为自由软件，依据 GNU General Public License v2 或更高版本发布；
+        可自由再分发与修改，但不提供任何担保。
+      </div>
+    </div>
+    <div class="notes">
+      <b>更新点</b>：产品名放大加粗；下方新增副标题“基于 Qt 的跨平台文件与文件夹比较工具”；
+      右侧第二枚按钮改为“复制版本信息”；带边框分组改名为“项目主页”，仅保留 GitHub 链接，
+      许可证与致谢移到底部小字首行。<br>
+      <b>特点</b>：灰底经典对话框、大标题 + 副标题、左图标右信息、右侧竖排按钮、下方“项目主页”分组、底部法律小字。<br>
+      <b>优点</b>：保留参考 1 的稳重结构，同时靠大标题建立品牌识别度；“复制版本信息”方便反馈问题。<br>
+      <b>缺点</b>：视觉年代感较强，深色主题下需要额外配色适配。
+    </div>
+  </div>
+
+  <!-- ============ C ============ -->
+  <div class="item">
+    <div class="badge"><i>C</i>品牌横幅（贴近参考 2）</div>
+    <div class="win">
+      <div class="tbar"><span>About DiffScope</span><span class="dots">— □ ✕</span></div>
+      <div class="c-body">
+        <div class="c-banner">
+          <svg width="52" height="52" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="4" y="6" width="24" height="52" rx="4" fill="#ffffff" opacity=".9"/>
+            <rect x="36" y="6" width="24" height="52" rx="4" fill="#ffffff" opacity=".55"/>
+            <rect x="9" y="14" width="14" height="3.6" rx="1.8" fill="#0f4c81" opacity=".45"/>
+            <rect x="9" y="22" width="14" height="3.6" rx="1.8" fill="#c62828"/>
+            <rect x="9" y="30" width="14" height="3.6" rx="1.8" fill="#0f4c81" opacity=".45"/>
+            <rect x="9" y="38" width="10" height="3.6" rx="1.8" fill="#0f4c81" opacity=".45"/>
+            <rect x="41" y="14" width="14" height="3.6" rx="1.8" fill="#0f4c81" opacity=".35"/>
+            <rect x="41" y="22" width="14" height="3.6" rx="1.8" fill="#2e7d32"/>
+            <rect x="41" y="30" width="14" height="3.6" rx="1.8" fill="#0f4c81" opacity=".35"/>
+            <rect x="41" y="38" width="10" height="3.6" rx="1.8" fill="#0f4c81" opacity=".35"/>
+          </svg>
+          <div>
+            <div class="name">DiffScope</div>
+            <div class="v">Version 1.0.0 · Qt 6 跨平台比较工具</div>
+          </div>
+        </div>
+        <div class="c-main">
+          <p>对比文本、文件夹、表格、图片与二进制文件，支持三方合并、补丁、报告、
+          过滤规则与多语言语法高亮——一个工具覆盖日常差异审查的全部场景。</p>
+          <div class="c-facts">
+            <span class="pill">Version 1.0.0</span>
+            <span class="pill">Qt 6.x</span>
+            <span class="pill">Windows x64</span>
+            <span class="pill">GPL-2.0-or-later</span>
+          </div>
+        </div>
+        <div class="c-foot">
+          <button class="btn">复制版本信息</button>
+          <span class="mid"><a href="#">GitHub 项目主页</a></span>
+          <button class="btn primary">确定</button>
+        </div>
+        <div class="c-copy">© 2026 David Chen · 本程序不提供任何担保，详见 GNU GPL v2 许可条款</div>
+      </div>
+    </div>
+    <div class="notes">
+      <b>特点</b>：顶部全宽渐变横幅（品牌色 + logo + 名称）、中部简介与版本胶囊、底部三段按钮行、最底版权小字。<br>
+      <b>优点</b>：品牌感最强，最接近参考 2 的 WinMerge 风格；信息分区清晰。<br>
+      <b>缺点</b>：需要准备横幅配色/图形资源，深色主题要另做一套渐变。
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
