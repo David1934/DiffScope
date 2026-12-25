@@ -37,6 +37,21 @@ namespace {
 // 导航到屏幕外的差异时，在差异块上方保留的上下文行数。
 constexpr int kDiffContextLines = 5;
 
+// 程序化加载/刷新期间临时抑制窗格 textChanged 回写，作用域结束时恢复原状态。
+struct EditSuppressGuard
+{
+    explicit EditSuppressGuard(bool& flag)
+        : m_flag(flag)
+        , m_previous(flag)
+    {
+        m_flag = true;
+    }
+    ~EditSuppressGuard() { m_flag = m_previous; }
+
+    bool& m_flag;
+    bool m_previous;
+};
+
 QStringList replaceRange(const QStringList& lines, int start, int count,
                          const QStringList& replacement)
 {
@@ -137,10 +152,18 @@ void FileCompareView::buildUi()
             followCursor(m_leftPane));
     connect(m_rightPane, &QPlainTextEdit::cursorPositionChanged, this,
             followCursor(m_rightPane));
+
+    // 允许用户直接编辑：把窗格文本回写到行模型并重新计算差异。
+    connect(m_leftPane, &QPlainTextEdit::textChanged, this,
+            [this]() { onPaneTextChanged(true); });
+    connect(m_rightPane, &QPlainTextEdit::textChanged, this,
+            [this]() { onPaneTextChanged(false); });
 }
 
 void FileCompareView::applyEditorOptions()
 {
+    // setEditorOptions 可能触发语法高亮 rehighlight()，产生非用户编辑的 textChanged。
+    EditSuppressGuard suppress(m_editSuppressed);
     const EditorOptions options = Settings::instance().editorOptions();
     m_leftPane->setEditorOptions(options);
     m_rightPane->setEditorOptions(options);
@@ -161,6 +184,9 @@ bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPat
             *error = tr("Open binary files with the \"Binary Comparison\" feature.");
         return false;
     }
+
+    // 加载期间（含 setLanguageForFile 触发的高亮重排）不得回写行模型。
+    EditSuppressGuard suppress(m_editSuppressed);
 
     m_leftDoc = leftDoc;
     m_rightDoc = rightDoc;
@@ -193,6 +219,8 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
             *error = tr("Open binary files with the \"Binary Comparison\" feature.");
         return false;
     }
+
+    EditSuppressGuard suppress(m_editSuppressed);
 
     const QStringList lines = document.plainLines();
     if (leftSide) {
@@ -233,6 +261,7 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
 bool FileCompareView::setTexts(const QString& leftText, const QString& rightText,
                                const QString& leftName, const QString& rightName)
 {
+    EditSuppressGuard suppress(m_editSuppressed);
     m_leftDoc.loadFromText(leftText, leftName);
     m_rightDoc.loadFromText(rightText, rightName);
     m_leftLines = m_leftDoc.plainLines();
@@ -411,33 +440,65 @@ void FileCompareView::applyDisplayModel(bool force)
 
     const int leftScroll = m_leftPane->firstVisibleLine();
     const int rightScroll = m_rightPane->firstVisibleLine();
-    const int leftCursor = m_leftPane->textCursor().blockNumber();
-    const int rightCursor = m_rightPane->textCursor().blockNumber();
+    const QTextCursor leftTextCursor = m_leftPane->textCursor();
+    const QTextCursor rightTextCursor = m_rightPane->textCursor();
+    const int leftCursor = leftTextCursor.blockNumber();
+    const int rightCursor = rightTextCursor.blockNumber();
+    const int leftColumn = leftTextCursor.positionInBlock();
+    const int rightColumn = rightTextCursor.positionInBlock();
 
     // 重建文本会触发 cursorPositionChanged，先抑制以免“当前行”被重置。
+    bool leftReset = false;
+    bool rightReset = false;
     m_syncing = true;
     if (leftChanged) {
-        m_leftPane->setDisplayLines(m_leftDisplayLines, m_leftDisplayNumbers);
-        m_shownLeftDisplay = m_leftDisplayLines;
-        m_shownLeftNumbers = m_leftDisplayNumbers;
+        // 用户正在编辑该侧时，窗格文本可能已经与新的显示模型一致：
+        // 此时只刷新行号映射，不重建文本，保留光标与撤销历史。
+        if (!force && m_leftPane->textLines() == m_leftDisplayLines) {
+            if (m_leftDisplayNumbers != m_shownLeftNumbers)
+                m_leftPane->setRealLineNumbers(m_leftDisplayNumbers);
+            m_shownLeftDisplay = m_leftDisplayLines;
+            m_shownLeftNumbers = m_leftDisplayNumbers;
+        } else {
+            m_leftPane->setDisplayLines(m_leftDisplayLines, m_leftDisplayNumbers);
+            m_shownLeftDisplay = m_leftDisplayLines;
+            m_shownLeftNumbers = m_leftDisplayNumbers;
+            leftReset = true;
+        }
     }
     if (rightChanged) {
-        m_rightPane->setDisplayLines(m_rightDisplayLines, m_rightDisplayNumbers);
-        m_shownRightDisplay = m_rightDisplayLines;
-        m_shownRightNumbers = m_rightDisplayNumbers;
+        if (!force && m_rightPane->textLines() == m_rightDisplayLines) {
+            if (m_rightDisplayNumbers != m_shownRightNumbers)
+                m_rightPane->setRealLineNumbers(m_rightDisplayNumbers);
+            m_shownRightDisplay = m_rightDisplayLines;
+            m_shownRightNumbers = m_rightDisplayNumbers;
+        } else {
+            m_rightPane->setDisplayLines(m_rightDisplayLines, m_rightDisplayNumbers);
+            m_shownRightDisplay = m_rightDisplayLines;
+            m_shownRightNumbers = m_rightDisplayNumbers;
+            rightReset = true;
+        }
     }
 
     const int rows = qMax(1, int(m_leftDisplayLines.size()));
-    m_leftPane->scrollToLine(qBound(0, leftScroll, rows - 1));
-    m_rightPane->scrollToLine(qBound(0, rightScroll, rows - 1));
-    const QTextBlock leftBlock =
-        m_leftPane->document()->findBlockByNumber(qBound(0, leftCursor, rows - 1));
-    if (leftBlock.isValid())
-        m_leftPane->setTextCursor(QTextCursor(leftBlock));
-    const QTextBlock rightBlock =
-        m_rightPane->document()->findBlockByNumber(qBound(0, rightCursor, rows - 1));
-    if (rightBlock.isValid())
-        m_rightPane->setTextCursor(QTextCursor(rightBlock));
+    const auto restoreCursor = [rows](DiffPane* pane, int block, int column) {
+        const QTextBlock textBlock =
+            pane->document()->findBlockByNumber(qBound(0, block, rows - 1));
+        if (!textBlock.isValid())
+            return;
+        QTextCursor cursor(textBlock);
+        cursor.setPosition(textBlock.position()
+                           + qBound(0, column, qMax(0, textBlock.length() - 1)));
+        pane->setTextCursor(cursor);
+    };
+    if (leftReset) {
+        m_leftPane->scrollToLine(qBound(0, leftScroll, rows - 1));
+        restoreCursor(m_leftPane, leftCursor, leftColumn);
+    }
+    if (rightReset) {
+        m_rightPane->scrollToLine(qBound(0, rightScroll, rows - 1));
+        restoreCursor(m_rightPane, rightCursor, rightColumn);
+    }
     m_syncing = false;
 }
 
@@ -864,6 +925,116 @@ void FileCompareView::copyRightSelectionToLeft()
     emit statusMessage(tr("Copied %1 selected lines from right to left.").arg(selection.size()));
 }
 
+void FileCompareView::onPaneTextChanged(bool leftSide)
+{
+    if (m_syncing || m_editSuppressed)
+        return;
+    if (syncEditedSide(leftSide)) {
+        emit modifiedChanged(true);
+        refreshAfterEdit();
+    }
+}
+
+bool FileCompareView::syncEditedSide(bool leftSide)
+{
+    DiffPane* pane = leftSide ? m_leftPane : m_rightPane;
+    QStringList& lines = leftSide ? m_leftLines : m_rightLines;
+    const QStringList& oldDisplay = leftSide ? m_shownLeftDisplay : m_shownRightDisplay;
+    const QVector<int>& oldNumbers = leftSide ? m_shownLeftNumbers : m_shownRightNumbers;
+    const QStringList newDisplay = pane->textLines();
+
+    // 与上次显示的内容比较，只有公共前缀/后缀之间的行才是用户实际改动。
+    const int oldCount = int(oldDisplay.size());
+    const int newCount = int(newDisplay.size());
+    int prefix = 0;
+    while (prefix < oldCount && prefix < newCount
+           && oldDisplay.at(prefix) == newDisplay.at(prefix)) {
+        ++prefix;
+    }
+    int suffix = 0;
+    while (suffix < oldCount - prefix && suffix < newCount - prefix
+           && oldDisplay.at(oldCount - 1 - suffix)
+                  == newDisplay.at(newCount - 1 - suffix)) {
+        ++suffix;
+    }
+
+    // 显示行映射中 real >= 0 的行属于本侧真实行，-1 为对侧占位（filler）。
+    int prefixReal = 0;
+    for (int i = 0; i < prefix && i < oldNumbers.size(); ++i) {
+        if (oldNumbers.at(i) >= 0)
+            ++prefixReal;
+    }
+    int suffixReal = 0;
+    for (int i = oldCount - suffix; i < oldCount; ++i) {
+        if (i >= 0 && i < oldNumbers.size() && oldNumbers.at(i) >= 0)
+            ++suffixReal;
+    }
+    prefixReal = qBound(0, prefixReal, int(lines.size()));
+    suffixReal = qBound(0, suffixReal, int(lines.size()) - prefixReal);
+
+    const int oldMiddle = oldCount - prefix - suffix;
+    const int newMiddle = newCount - prefix - suffix;
+    QStringList middle;
+    for (int j = 0; j < newMiddle; ++j) {
+        const int row = prefix + j;
+        const QString& text = newDisplay.at(row);
+        // 该位置在旧模型中是对侧占位行且内容仍为空：不算本侧真实行。
+        if (oldMiddle == newMiddle && row < oldNumbers.size()
+            && oldNumbers.at(row) < 0 && text.isEmpty()) {
+            continue;
+        }
+        middle.append(text);
+    }
+
+    QStringList updated;
+    updated.reserve(prefixReal + middle.size() + suffixReal);
+    for (int i = 0; i < prefixReal; ++i)
+        updated.append(lines.at(i));
+    updated.append(middle);
+    for (int i = int(lines.size()) - suffixReal; i < int(lines.size()); ++i)
+        updated.append(lines.at(i));
+
+    if (updated == lines) {
+        // 未改变本侧真实内容：可能是用户改动了占位行，也可能是语法高亮等
+        // 仅格式变化触发的 textChanged。这里不能重入 updateHighlights()
+        // （会在 textChanged 回调内再次 setPlainText），只在窗格文本偏离
+        // 显示模型时把文本恢复为显示模型。
+        if (newDisplay != oldDisplay) {
+            m_syncing = true;
+            pane->setDisplayLines(oldDisplay, oldNumbers);
+            m_syncing = false;
+            updateHighlightSelections();
+        }
+        return false;
+    }
+
+    lines = updated;
+    if (leftSide) {
+        m_leftModified = true;
+        m_leftDoc.setPlainLines(m_leftLines);
+        m_leftDoc.setModified(true);
+    } else {
+        m_rightModified = true;
+        m_rightDoc.setPlainLines(m_rightLines);
+        m_rightDoc.setModified(true);
+    }
+    return true;
+}
+
+void FileCompareView::refreshAfterEdit()
+{
+    updateHighlights();
+    // 差异块已重新计算，按当前光标行重新定位“当前差异块”。
+    const int line = m_leftPane->textCursor().blockNumber();
+    const int index = blockIndexForDisplayLine(line);
+    m_currentDiffIndex = (index >= 0 && !m_blocks.at(index).equal) ? index : -1;
+    updateHighlightSelections();
+    const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
+    m_overview->setBlocks(m_displayBlocks, totalLines);
+    applyLineFilter();
+    updateBookmarks();
+}
+
 void FileCompareView::applyEdit(bool leftSide)
 {
     if (leftSide) {
@@ -959,7 +1130,10 @@ bool FileCompareView::saveLeftAs(const QString& path, QString* error)
     m_leftIsFile = true;
     m_leftModified = false;
     m_leftDoc.setModified(false);
-    m_leftPane->setLanguageForFile(path);
+    {
+        EditSuppressGuard suppress(m_editSuppressed);
+        m_leftPane->setLanguageForFile(path);
+    }
     emit modifiedChanged(isModified());
     return true;
 }
@@ -973,7 +1147,10 @@ bool FileCompareView::saveRightAs(const QString& path, QString* error)
     m_rightIsFile = true;
     m_rightModified = false;
     m_rightDoc.setModified(false);
-    m_rightPane->setLanguageForFile(path);
+    {
+        EditSuppressGuard suppress(m_editSuppressed);
+        m_rightPane->setLanguageForFile(path);
+    }
     emit modifiedChanged(isModified());
     return true;
 }
@@ -995,6 +1172,9 @@ void FileCompareView::applyLineFilter()
 {
     if (!m_leftPane || !m_rightPane)
         return;
+
+    // setVisible 会改动文档块格式并可能触发 contentsChanged，需避免误判为用户编辑。
+    EditSuppressGuard suppress(m_editSuppressed);
 
     const QString text = m_filterEdit ? m_filterEdit->text() : QString();
     const bool regexMode = text.startsWith(QLatin1String("le:"));

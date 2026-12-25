@@ -28,6 +28,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
@@ -711,6 +712,7 @@ void MainWindow::addView(QWidget* view, const QString& title)
 
     QMdiSubWindow* sub = m_mdi->addSubWindow(view);
     sub->setAttribute(Qt::WA_DeleteOnClose);
+    sub->installEventFilter(this);
     sub->setWindowTitle(title);
     view->setWindowTitle(title);
     sub->resize(qMax(640, width() - 120), qMax(420, height() - 160));
@@ -871,11 +873,10 @@ void MainWindow::saveActive()
         showStatus(tr("There are no changes to save."));
 }
 
-void MainWindow::saveActiveSide(bool leftSide)
+bool MainWindow::saveSide(FileCompareView* file, bool leftSide)
 {
-    FileCompareView* file = activeFileView();
     if (!file)
-        return;
+        return false;
 
     QString error;
     bool ok = false;
@@ -889,7 +890,7 @@ void MainWindow::saveActiveSide(bool leftSide)
             this, leftSide ? tr("Save Left As") : tr("Save Right As"),
             Settings::instance().lastDirectory(), tr("All files (*)"));
         if (path.isEmpty())
-            return;
+            return false;
         Settings::instance().setLastDirectory(QFileInfo(path).absolutePath());
         ok = leftSide ? file->saveLeftAs(path, &error)
                       : file->saveRightAs(path, &error);
@@ -898,6 +899,39 @@ void MainWindow::saveActiveSide(bool leftSide)
     if (!ok && !error.isEmpty())
         QMessageBox::warning(this, tr("Save Failed"), error);
     updateWindowTitle();
+    return ok;
+}
+
+void MainWindow::saveActiveSide(bool leftSide)
+{
+    saveSide(activeFileView(), leftSide);
+}
+
+bool MainWindow::maybeSaveView(FileCompareView* file)
+{
+    if (!file || !file->isModified())
+        return true;
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(tr("Unsaved Changes"));
+    box.setText(tr("%1 has unsaved changes. Do you want to save them?")
+                    .arg(file->windowTitle()));
+    QAbstractButton* saveButton = box.addButton(tr("Save"), QMessageBox::AcceptRole);
+    QAbstractButton* discardButton = box.addButton(tr("Don't Save"),
+                                                   QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(qobject_cast<QPushButton*>(saveButton));
+    box.exec();
+
+    if (box.clickedButton() == saveButton) {
+        if (file->leftModified() && !saveSide(file, true))
+            return false;
+        if (file->rightModified() && !saveSide(file, false))
+            return false;
+        return !file->isModified();
+    }
+    return box.clickedButton() == discardButton;
 }
 
 void MainWindow::saveActiveAs()
@@ -1636,29 +1670,37 @@ void MainWindow::writeSettings()
     settings.sync();
 }
 
+bool MainWindow::eventFilter(QObject* eventObject, QEvent* event)
+{
+    // 关闭标签页时，若文本比较存在未保存的修改则提示保存。
+    if (event->type() == QEvent::Close && !m_closing) {
+        if (auto* sub = qobject_cast<QMdiSubWindow*>(eventObject)) {
+            if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
+                if (!maybeSaveView(file)) {
+                    event->ignore();
+                    return true;
+                }
+            }
+        }
+    }
+    return QMainWindow::eventFilter(eventObject, event);
+}
+
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    bool modified = false;
-    for (QMdiSubWindow* sub : m_mdi->subWindowList()) {
-        if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
-            if (file->isModified()) {
-                modified = true;
-                break;
+    if (!m_closing && Settings::instance().confirmExit()) {
+        const QList<QMdiSubWindow*> subs = m_mdi->subWindowList();
+        for (QMdiSubWindow* sub : subs) {
+            if (auto* file = qobject_cast<FileCompareView*>(sub->widget())) {
+                if (!maybeSaveView(file)) {
+                    event->ignore();
+                    return;
+                }
             }
         }
     }
 
-    if (modified && Settings::instance().confirmExit()) {
-        const QMessageBox::StandardButton answer = QMessageBox::question(
-            this, tr("Quit DiffScope"),
-            tr("There are unsaved changes. Exit anyway?"),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (answer != QMessageBox::Yes) {
-            event->ignore();
-            return;
-        }
-    }
-
+    m_closing = true;
     writeSettings();
     QMainWindow::closeEvent(event);
 }

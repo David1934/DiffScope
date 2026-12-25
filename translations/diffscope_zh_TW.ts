@@ -1697,6 +1697,18 @@
         <translation>還有未儲存的修改，確定要退出嗎？</translation>
     </message>
     <message>
+        <source>Unsaved Changes</source>
+        <translation>未儲存的變更</translation>
+    </message>
+    <message>
+        <source>%1 has unsaved changes. Do you want to save them?</source>
+        <translation>%1 有未儲存的變更，是否儲存？</translation>
+    </message>
+    <message>
+        <source>Don't Save</source>
+        <translation>不儲存</translation>
+    </message>
+    <message>
         <source>A cross-platform file and folder comparison tool based on Qt</source>
         <translation>基於 Qt 的跨平台檔案與資料夾比較工具</translation>
     </message>

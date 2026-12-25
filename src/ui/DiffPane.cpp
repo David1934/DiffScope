@@ -51,8 +51,9 @@ DiffPane::DiffPane(QWidget* parent)
     m_editorOptions = Settings::instance().editorOptions();
 
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    setReadOnly(true);
-    setUndoRedoEnabled(false);
+    // 允许用户直接编辑文本；程序化刷新期间由 FileCompareView 的 m_syncing 抑制回写。
+    setReadOnly(false);
+    setUndoRedoEnabled(true);
     setCenterOnScroll(false);
 
     m_highlighter = new SyntaxHighlighter(document(), this);
@@ -115,6 +116,15 @@ void DiffPane::setDisplayLines(const QStringList& lines,
     m_highlights.clear();
     m_inlineSelections.clear();
     rebuildExtraSelections();
+}
+
+void DiffPane::setRealLineNumbers(const QVector<int>& realLineNumbers)
+{
+    m_realLineNumbers = realLineNumbers;
+    if (m_realLineNumbers.size() > blockCount())
+        m_realLineNumbers.resize(blockCount());
+    if (m_lineNumberArea)
+        m_lineNumberArea->update();
 }
 
 int DiffPane::realLineNumber(int displayLine) const

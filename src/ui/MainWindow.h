@@ -7,6 +7,7 @@
 #include <QMainWindow>
 #include <QStringList>
 
+class QEvent;
 class QLabel;
 class QMdiArea;
 class QMdiSubWindow;
@@ -36,6 +37,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* eventObject, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
@@ -117,6 +119,9 @@ private:
     void openProjectFile(const QString& path);
     void saveProjectFile(const QString& path);
     void saveActiveSide(bool leftSide);
+    // 关闭标签页/退出前若有未保存修改则提示保存；返回 false 表示用户取消。
+    bool maybeSaveView(FileCompareView* file);
+    bool saveSide(FileCompareView* file, bool leftSide);
 
     QString pickFile(const QString& title, const QString& filter = QString());
     QString pickDirectory(const QString& title);
@@ -127,6 +132,7 @@ private:
     QMenu* m_recentMenu = nullptr;
     QString m_lastPairLeft;
     QString m_lastPairRight;
+    bool m_closing = false;
 };
 
 } // namespace qwm

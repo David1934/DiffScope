@@ -39,6 +39,8 @@ public:
     // 设置带“显示行 → 真实行号”映射的文本。realLineNumbers 与 lines 等长，
     // -1 表示该显示行是 filler（对侧插入/删除造成的占位行），不显示行号。
     void setDisplayLines(const QStringList& lines, const QVector<int>& realLineNumbers);
+    // 仅更新“显示行 → 真实行号”映射，不重建文本（用户编辑时保留光标与撤销历史）。
+    void setRealLineNumbers(const QVector<int>& realLineNumbers);
     QStringList textLines() const;
 
     // 显示行对应的真实行号；无映射时等同显示行；filler 行返回 -1。
