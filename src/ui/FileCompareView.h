@@ -78,6 +78,9 @@ public slots:
 
     void copyLeftToRight();
     void copyRightToLeft();
+    // WinMerge 风格的 Copy and Advance：复制当前差异块后跳到下一个差异。
+    void copyLeftToRightAndAdvance();
+    void copyRightToLeftAndAdvance();
     void copyLeftSelectionToRight();
     void copyRightSelectionToLeft();
 
@@ -102,6 +105,11 @@ private:
     void applyDisplayModel(bool force = false);
     void updateHighlightSelections();
     void applyEdit(bool leftSide);
+    // 整块复制：把当前差异块从一侧复制到另一侧（leftToRight 决定方向），
+    // 返回被复制块在源文档中的结束行号；没有可复制的差异时返回 -1。
+    int copyDiffBlock(bool leftToRight);
+    // 复制后前进：在重新计算出的差异块中定位到被复制块之后的第一个差异。
+    void advanceAfterCopy(int sourceEnd, bool leftSide);
     void navigateToBlock(int blockIndex);
     int blockIndexForDisplayLine(int displayLine) const;
     // 解析整块复制的目标差异块：优先光标所在块，其次当前差异块，

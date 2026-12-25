@@ -456,7 +456,8 @@ void FileCompareView::updateHighlightSelections()
     const QColor changedBg = Theme::color(QStringLiteral("diffModified"));
     const QColor movedBg = Theme::color(QStringLiteral("moved"));
     const QColor fillerBg = Theme::color(QStringLiteral("diffFiller"));
-    // 行内差异：在主题色基础上提高饱和度并略微加深，使其比背景行更醒目。
+    // 行内差异：左侧删除字符使用主题里的纯黄色，黑字更易辨识；
+    // 右侧新增字符在主题绿色基础上提高饱和度并略微加深，使其比背景行更醒目。
     const auto emphasize = [](QColor color) {
         color = color.toHsv();
         color.setHsv(color.hue(),
@@ -464,7 +465,7 @@ void FileCompareView::updateHighlightSelections()
                      qMax(0, color.value() - 25));
         return color;
     };
-    const QColor inlineLeft = emphasize(Theme::color(QStringLiteral("inlineDiff")));
+    const QColor inlineLeft = Theme::color(QStringLiteral("inlineDiff"));
     const QColor inlineRight = emphasize(Theme::color(QStringLiteral("diffAdded")));
 
     QVector<DiffLineHighlight> leftHighlights;
@@ -707,37 +708,79 @@ void FileCompareView::goToLastDiff()
 
 void FileCompareView::copyLeftToRight()
 {
-    // 光标不在差异块时回退到当前/第一个差异块，避免按钮看似“没有反应”。
-    const int index = targetDiffBlock(m_leftPane);
-    if (index < 0) {
-        emit statusMessage(tr("There are no differences to copy."));
-        return;
-    }
-    // 先把视图定位到目标差异块，复制后用户能直接看到变化。
-    navigateToBlock(index);
-    const DiffBlock& block = m_blocks.at(index);
-    const QStringList source = m_leftLines.mid(block.leftStart, block.leftCount);
-    m_rightLines = replaceRange(m_rightLines, block.rightStart, block.rightCount,
-                                source);
-    m_rightModified = true;
-    applyEdit(false);
-    emit statusMessage(tr("Copied %1 lines from left to right.").arg(source.size()));
+    copyDiffBlock(true);
 }
 
 void FileCompareView::copyRightToLeft()
 {
-    const int index = targetDiffBlock(m_rightPane);
+    copyDiffBlock(false);
+}
+
+int FileCompareView::copyDiffBlock(bool leftToRight)
+{
+    // 光标不在差异块时回退到当前/第一个差异块，避免按钮看似“没有反应”。
+    const int index = targetDiffBlock(leftToRight ? m_leftPane : m_rightPane);
     if (index < 0) {
         emit statusMessage(tr("There are no differences to copy."));
-        return;
+        return -1;
     }
+    // 先把视图定位到目标差异块，复制后用户能直接看到变化。
     navigateToBlock(index);
+    // applyEdit() 会重建差异块列表，目标块的信息必须在修改行模型前取出。
     const DiffBlock& block = m_blocks.at(index);
-    const QStringList source = m_rightLines.mid(block.rightStart, block.rightCount);
-    m_leftLines = replaceRange(m_leftLines, block.leftStart, block.leftCount, source);
-    m_leftModified = true;
-    applyEdit(true);
-    emit statusMessage(tr("Copied %1 lines from right to left.").arg(source.size()));
+    const int sourceStart = leftToRight ? block.leftStart : block.rightStart;
+    const int sourceCount = leftToRight ? block.leftCount : block.rightCount;
+    const QStringList source = (leftToRight ? m_leftLines : m_rightLines)
+                                   .mid(sourceStart, sourceCount);
+
+    if (leftToRight) {
+        m_rightLines = replaceRange(m_rightLines, block.rightStart, block.rightCount,
+                                    source);
+        m_rightModified = true;
+    } else {
+        m_leftLines = replaceRange(m_leftLines, block.leftStart, block.leftCount,
+                                   source);
+        m_leftModified = true;
+    }
+    applyEdit(!leftToRight);
+    emit statusMessage(leftToRight
+                           ? tr("Copied %1 lines from left to right.").arg(source.size())
+                           : tr("Copied %1 lines from right to left.").arg(source.size()));
+    return sourceStart + sourceCount;
+}
+
+void FileCompareView::copyLeftToRightAndAdvance()
+{
+    const int sourceEnd = copyDiffBlock(true);
+    if (sourceEnd >= 0)
+        advanceAfterCopy(sourceEnd, true);
+}
+
+void FileCompareView::copyRightToLeftAndAdvance()
+{
+    const int sourceEnd = copyDiffBlock(false);
+    if (sourceEnd >= 0)
+        advanceAfterCopy(sourceEnd, false);
+}
+
+void FileCompareView::advanceAfterCopy(int sourceEnd, bool leftSide)
+{
+    // 复制后差异会重新计算，被复制的块已成为相同行，块索引随之变化；
+    // 源文档（未被修改的一侧）的行号保持不变，据此查找其后的第一个差异块。
+    for (int index = 0; index < m_blocks.size(); ++index) {
+        const DiffBlock& block = m_blocks.at(index);
+        if (block.equal)
+            continue;
+        const int start = leftSide ? block.leftStart : block.rightStart;
+        if (start >= sourceEnd) {
+            navigateToBlock(index);
+            return;
+        }
+    }
+    emit statusMessage(diffCount() == 0
+                           ? tr("%1 ↔ %2: file contents are identical")
+                                 .arg(leftName(), rightName())
+                           : tr("Already at the last difference."));
 }
 
 QStringList FileCompareView::selectedLines(DiffPane* pane) const

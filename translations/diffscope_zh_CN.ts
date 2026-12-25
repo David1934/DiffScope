@@ -1177,6 +1177,16 @@
         <translation>复制右侧到左侧</translation>
     </message>
     <message>
+        <location filename="../src/ui/MainWindow.cpp" line="245"/>
+        <source>Copy Left to Right and Advance</source>
+        <translation>复制左侧到右侧并前进</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/MainWindow.cpp" line="249"/>
+        <source>Copy Right to Left and Advance</source>
+        <translation>复制右侧到左侧并前进</translation>
+    </message>
+    <message>
         <location filename="../src/ui/MainWindow.cpp" line="209"/>
         <source>&amp;View</source>
         <translation>视图(&amp;V)</translation>

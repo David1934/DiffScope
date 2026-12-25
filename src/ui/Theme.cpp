@@ -161,7 +161,8 @@ QColor Theme::defaultColor(const QString& key)
     if (key == QLatin1String("diffModified"))
         return dark ? QColor(0x4a, 0x42, 0x20) : QColor(0xff, 0xf0, 0xb3);
     if (key == QLatin1String("inlineDiff"))
-        return dark ? QColor(0x8a, 0x3a, 0x3a) : QColor(0xf0, 0xa0, 0xa0);
+        // 左侧行内差异使用纯黄色底：与黑色文字对比度高，避免红底黑字难以辨识。
+        return dark ? QColor(0x7a, 0x6a, 0x00) : QColor(0xff, 0xff, 0x00);
     if (key == QLatin1String("moved"))
         return dark ? QColor(0x2f, 0x3f, 0x55) : QColor(0xdb, 0xe8, 0xff);
     if (key == QLatin1String("diffFiller"))

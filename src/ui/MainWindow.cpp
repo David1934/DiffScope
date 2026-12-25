@@ -241,6 +241,15 @@ void MainWindow::createMenus()
     action->setShortcut(QKeySequence(QStringLiteral("Alt+Left")));
     connect(action, &QAction::triggered, this, &MainWindow::copyRightToLeft);
 
+    // 与 WinMerge 一致的“复制并前进”：复制当前差异块后自动跳到下一个差异。
+    action = editMenu->addAction(tr("Copy Left to Right and Advance"));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Right")));
+    connect(action, &QAction::triggered, this, &MainWindow::copyLeftToRightAndAdvance);
+
+    action = editMenu->addAction(tr("Copy Right to Left and Advance"));
+    action->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Left")));
+    connect(action, &QAction::triggered, this, &MainWindow::copyRightToLeftAndAdvance);
+
     editMenu->addSeparator();
 
     action = editMenu->addAction(tr("Toggle Bookmark"));
@@ -375,6 +384,14 @@ void MainWindow::createMenus()
     QAction* copyLeftAction = addIconAction(UiIcons::icon(UiIcons::RightToLeft),
                                             tr("Copy Right to Left"));
     connect(copyLeftAction, &QAction::triggered, this, &MainWindow::copyRightToLeft);
+    QAction* copyRightNextAction = addIconAction(
+        UiIcons::icon(UiIcons::LeftToRightNext), tr("Copy Left to Right and Advance"));
+    connect(copyRightNextAction, &QAction::triggered, this,
+            &MainWindow::copyLeftToRightAndAdvance);
+    QAction* copyLeftNextAction = addIconAction(
+        UiIcons::icon(UiIcons::RightToLeftNext), tr("Copy Right to Left and Advance"));
+    connect(copyLeftNextAction, &QAction::triggered, this,
+            &MainWindow::copyRightToLeftAndAdvance);
     toolbar->addSeparator();
     QAction* refreshAction = addIconAction(UiIcons::icon(UiIcons::Refresh), tr("Refresh"));
     connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshActive);
@@ -1092,6 +1109,22 @@ void MainWindow::copyRightToLeft()
 {
     if (FileCompareView* file = activeFileView())
         file->copyRightToLeft();
+    else
+        showStatus(tr("Copy operations are only available for text comparisons."));
+}
+
+void MainWindow::copyLeftToRightAndAdvance()
+{
+    if (FileCompareView* file = activeFileView())
+        file->copyLeftToRightAndAdvance();
+    else
+        showStatus(tr("Copy operations are only available for text comparisons."));
+}
+
+void MainWindow::copyRightToLeftAndAdvance()
+{
+    if (FileCompareView* file = activeFileView())
+        file->copyRightToLeftAndAdvance();
     else
         showStatus(tr("Copy operations are only available for text comparisons."));
 }

@@ -74,6 +74,8 @@ private slots:
     void navigatePrevious();
     void copyLeftToRight();
     void copyRightToLeft();
+    void copyLeftToRightAndAdvance();
+    void copyRightToLeftAndAdvance();
 
     void showOptions();
     void setThemeMode(ThemeMode mode);
