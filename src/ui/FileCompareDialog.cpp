@@ -56,7 +56,8 @@ FileCompareDialog::FileCompareDialog(QWidget* parent)
     m_leftCombo->setMaxVisibleItems(FILE_HISTORY_LIMIT);
     auto* leftBrowse = new QPushButton(tr("Browse..."), filesGroup);
     connect(leftBrowse, &QPushButton::clicked, this, &FileCompareDialog::browseLeft);
-    form->addRow(tr("Left file:"), createFileRow(m_leftCombo, leftBrowse, filesGroup));
+    m_leftRow = createFileRow(m_leftCombo, leftBrowse, filesGroup);
+    form->addRow(tr("Left file:"), m_leftRow);
 
     m_rightCombo = new QComboBox(filesGroup);
     m_rightCombo->setEditable(true);
@@ -64,7 +65,8 @@ FileCompareDialog::FileCompareDialog(QWidget* parent)
     m_rightCombo->setMaxVisibleItems(FILE_HISTORY_LIMIT);
     auto* rightBrowse = new QPushButton(tr("Browse..."), filesGroup);
     connect(rightBrowse, &QPushButton::clicked, this, &FileCompareDialog::browseRight);
-    form->addRow(tr("Right file:"), createFileRow(m_rightCombo, rightBrowse, filesGroup));
+    m_rightRow = createFileRow(m_rightCombo, rightBrowse, filesGroup);
+    form->addRow(tr("Right file:"), m_rightRow);
 
     layout->addWidget(filesGroup);
     layout->addStretch(1);
@@ -96,6 +98,46 @@ QString FileCompareDialog::leftFile() const
 QString FileCompareDialog::rightFile() const
 {
     return m_rightCombo->currentText().trimmed();
+}
+
+void FileCompareDialog::setFilePaths(const QStringList& paths, int preferredSide)
+{
+    if (paths.isEmpty())
+        return;
+    if (paths.size() >= 2) {
+        // 两个文件按拖入顺序分别填入左、右两侧。
+        m_leftCombo->setCurrentText(paths.at(0));
+        m_rightCombo->setCurrentText(paths.at(1));
+        return;
+    }
+    // 单个文件：按拖放落入的区域覆盖对应输入框，默认左侧。
+    if (preferredSide == 1)
+        m_rightCombo->setCurrentText(paths.at(0));
+    else
+        m_leftCombo->setCurrentText(paths.at(0));
+}
+
+int FileCompareDialog::dropSideAt(const QPoint& globalPos) const
+{
+    // 落在某一行控件上则直接判定；否则按与两行中心的纵向距离就近选择。
+    const QWidget* rows[2] = { m_leftRow, m_rightRow };
+    int nearest = -1;
+    int bestDistance = 0;
+    for (int side = 0; side < 2; ++side) {
+        const QWidget* row = rows[side];
+        if (!row)
+            continue;
+        const QPoint local = row->mapFromGlobal(globalPos);
+        if (row->rect().contains(local))
+            return side;
+        const int centerY = row->mapToGlobal(row->rect().center()).y();
+        const int distance = qAbs(globalPos.y() - centerY);
+        if (nearest < 0 || distance < bestDistance) {
+            nearest = side;
+            bestDistance = distance;
+        }
+    }
+    return nearest;
 }
 
 void FileCompareDialog::browseLeft()

@@ -100,12 +100,28 @@ QString imageFileFilter()
     return QObject::tr("Image files (%1);;All files (*)").arg(patterns.join(QLatin1Char(' ')));
 }
 
+// 从拖放数据中提取本地文件路径（忽略非本地 URL）。
+QStringList localFilePaths(const QMimeData* mimeData)
+{
+    QStringList paths;
+    if (!mimeData)
+        return paths;
+    const QList<QUrl> urls = mimeData->urls();
+    for (const QUrl& url : urls) {
+        if (url.isLocalFile())
+            paths.append(url.toLocalFile());
+    }
+    return paths;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
     createUi();
+    // 应用级事件过滤器：统一处理拖入主窗口/对话框的文件（见 eventFilter）。
+    qApp->installEventFilter(this);
     createMenus();
     createStatusBar();
     readSettings();
@@ -432,10 +448,68 @@ QString MainWindow::pickDirectory(const QString& title)
 
 void MainWindow::pickAndCompareFiles()
 {
-    FileCompareDialog dialog(this);
-    if (dialog.exec() != QDialog::Accepted)
+    showFileCompareDialog();
+}
+
+void MainWindow::showFileCompareDialog(const QStringList& droppedPaths)
+{
+    if (!m_fileDialog) {
+        auto* dialog = new FileCompareDialog(this);
+        // 非模态显示：对话框打开时仍可向主窗口拖入文件填充路径。
+        connect(dialog, &QDialog::finished, this, [this](int result) {
+            FileCompareDialog* finishedDialog = m_fileDialog.data();
+            m_fileDialog.clear();
+            if (!finishedDialog)
+                return;
+            const QString left = finishedDialog->leftFile();
+            const QString right = finishedDialog->rightFile();
+            finishedDialog->deleteLater();
+            if (result == QDialog::Accepted)
+                openFileCompare(left, right);
+        });
+        m_fileDialog = dialog;
+    }
+    if (!droppedPaths.isEmpty())
+        m_fileDialog->setFilePaths(droppedPaths);
+    m_fileDialog->show();
+    m_fileDialog->raise();
+    m_fileDialog->activateWindow();
+}
+
+void MainWindow::handleDroppedPaths(const QStringList& paths, int dropSide)
+{
+    if (paths.isEmpty())
         return;
-    openFileCompare(dialog.leftFile(), dialog.rightFile());
+
+    // 1) Compare Files 对话框正在显示：只把路径填入对话框，不直接比较。
+    if (m_fileDialog && m_fileDialog->isVisible()) {
+        m_fileDialog->setFilePaths(paths.mid(0, 2), dropSide);
+        m_fileDialog->raise();
+        m_fileDialog->activateWindow();
+        return;
+    }
+
+    // 2) 拖入两个文件：直接比较并记入最近比较历史（openFileCompare 内 rememberPair）。
+    if (paths.size() >= 2) {
+        dispatchPaths(paths.at(0), paths.at(1));
+        return;
+    }
+
+    // 3) 拖入单个文件：打开 Compare Files 对话框并填入路径。
+    showFileCompareDialog(paths.mid(0, 1));
+}
+
+bool MainWindow::isOwnWidget(QWidget* widget) const
+{
+    if (!widget)
+        return false;
+    if (widget == this || isAncestorOf(widget))
+        return true;
+    if (m_fileDialog
+        && (widget == m_fileDialog.data() || m_fileDialog->isAncestorOf(widget))) {
+        return true;
+    }
+    return false;
 }
 
 void MainWindow::pickAndCompareFolders()
@@ -712,7 +786,6 @@ void MainWindow::addView(QWidget* view, const QString& title)
 
     QMdiSubWindow* sub = m_mdi->addSubWindow(view);
     sub->setAttribute(Qt::WA_DeleteOnClose);
-    sub->installEventFilter(this);
     sub->setWindowTitle(title);
     view->setWindowTitle(title);
     sub->resize(qMax(640, width() - 120), qMax(420, height() - 160));
@@ -1683,6 +1756,35 @@ bool MainWindow::eventFilter(QObject* eventObject, QEvent* event)
             }
         }
     }
+
+    // 文件拖放：统一拦截拖入主窗口/Compare Files 对话框的本地文件 URL，
+    // 避免被子控件（如 QPlainTextEdit）当成文本内容处理。
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+        || event->type() == QEvent::Drop) {
+        QWidget* target = qobject_cast<QWidget*>(eventObject);
+        auto* dropEvent = static_cast<QDropEvent*>(event);
+        if (isOwnWidget(target) && dropEvent->mimeData()->hasUrls()) {
+            if (event->type() == QEvent::Drop) {
+                int dropSide = -1;
+                // 落在 Compare Files 对话框上时，按落点判断覆盖左侧还是右侧输入框。
+                if (m_fileDialog && m_fileDialog->isVisible() && target
+                    && (target == m_fileDialog.data()
+                        || m_fileDialog->isAncestorOf(target))) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                    const QPoint pos = dropEvent->position().toPoint();
+#else
+                    const QPoint pos = dropEvent->pos();
+#endif
+                    dropSide = m_fileDialog->dropSideAt(target->mapToGlobal(pos));
+                }
+                handleDroppedPaths(localFilePaths(dropEvent->mimeData()), dropSide);
+            } else {
+                dropEvent->acceptProposedAction();
+            }
+            return true;
+        }
+    }
+
     return QMainWindow::eventFilter(eventObject, event);
 }
 
@@ -1713,16 +1815,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 
 void MainWindow::dropEvent(QDropEvent* event)
 {
-    QStringList paths;
-    const QList<QUrl> urls = event->mimeData()->urls();
-    for (const QUrl& url : urls) {
-        if (url.isLocalFile())
-            paths.append(url.toLocalFile());
-    }
-    if (paths.size() >= 2)
-        dispatchPaths(paths.at(0), paths.at(1));
-    else if (paths.size() == 1)
-        openFileCompare(paths.at(0), QString());
+    handleDroppedPaths(localFilePaths(event->mimeData()));
     event->acceptProposedAction();
 }
 

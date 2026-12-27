@@ -5,6 +5,7 @@
 #include "Theme.h"
 
 #include <QMainWindow>
+#include <QPointer>
 #include <QStringList>
 
 class QEvent;
@@ -16,6 +17,7 @@ class QMenu;
 namespace qwm {
 
 class BinaryCompareView;
+class FileCompareDialog;
 class FileCompareView;
 class FolderCompareView;
 class ImageCompareView;
@@ -101,6 +103,12 @@ private:
     bool openBinaryCompare(const QString& leftPath, const QString& rightPath);
     bool openTableCompare(const QString& leftPath, const QString& rightPath);
     void dispatchPaths(const QString& leftPath, const QString& rightPath);
+    // 打开（或激活）非模态的 Compare Files 对话框；droppedPaths 非空时填入路径。
+    void showFileCompareDialog(const QStringList& droppedPaths = QStringList());
+    // 处理拖入主窗口/对话框的文件路径（对话框可见时仅填路径，否则直接比较或打开对话框）。
+    // dropSide：单个文件落在对话框左侧(0)/右侧(1)输入框区域，-1 表示未落在对话框上。
+    void handleDroppedPaths(const QStringList& paths, int dropSide = -1);
+    bool isOwnWidget(QWidget* widget) const;
 
     void addView(QWidget* view, const QString& title);
     void connectView(QWidget* view);
@@ -130,6 +138,7 @@ private:
     QLabel* m_leftLabel = nullptr;
     QLabel* m_rightLabel = nullptr;
     QMenu* m_recentMenu = nullptr;
+    QPointer<FileCompareDialog> m_fileDialog;
     QString m_lastPairLeft;
     QString m_lastPairRight;
     bool m_closing = false;
