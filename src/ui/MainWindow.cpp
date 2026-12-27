@@ -866,6 +866,13 @@ void MainWindow::connectView(QWidget* view)
         connect(file, &FileCompareView::statusMessage, this, &MainWindow::showStatus);
         connect(file, &FileCompareView::modifiedChanged, this,
                 [this](bool) { updateWindowTitle(); });
+        // 双击文件比较视图顶部图标：打开 Compare Files 对话框并带入当前左右路径。
+        connect(file, &FileCompareView::compareFilesRequested, this,
+                [this](const QString& leftPath, const QString& rightPath) {
+                    if (leftPath.isEmpty() && rightPath.isEmpty())
+                        return;
+                    showFileCompareDialog({ leftPath, rightPath });
+                });
         return;
     }
     if (auto* folder = qobject_cast<FolderCompareView*>(view)) {

@@ -9,9 +9,11 @@
 #include <QWidget>
 #include <QVector>
 
+class QLabel;
 class QLineEdit;
 class QSplitter;
 class QFileSystemWatcher;
+class QToolButton;
 
 namespace qwm {
 
@@ -94,9 +96,17 @@ public slots:
 signals:
     void statusMessage(const QString& message);
     void modifiedChanged(bool modified);
+    // 请求打开“文件比较”对话框并带入当前左右完整路径。
+    void compareFilesRequested(const QString& leftPath, const QString& rightPath);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void buildUi();
+    // 更新顶部路径栏（显示左右完整路径，过长时中间省略）。
+    void updateHeaderPaths();
+    void updatePathLabelElision(QLabel* label, const QString& fullText);
     void applyEditorOptions();
     void updatePanesFromModel(bool resetText);
     // 重建差异块、显示行模型与高亮（WinMerge 风格：短边补 filler 行）。
@@ -135,7 +145,12 @@ private:
     DiffPane* m_rightPane = nullptr;
     OverviewBar* m_overview = nullptr;
     QLineEdit* m_filterEdit = nullptr;
+    QLabel* m_leftPathLabel = nullptr;
+    QLabel* m_rightPathLabel = nullptr;
+    QToolButton* m_compareButton = nullptr;
     QFileSystemWatcher* m_watcher = nullptr;
+    QString m_leftPathText;
+    QString m_rightPathText;
 
     TextDocument m_leftDoc;
     TextDocument m_rightDoc;

@@ -5,6 +5,7 @@
 #include "DiffPane.h"
 #include "OverviewBar.h"
 #include "Theme.h"
+#include "UiIcons.h"
 #include "core/BackupManager.h"
 #include "core/OfficeTextExtractor.h"
 #include "core/PluginManager.h"
@@ -19,6 +20,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QProcess>
 #include <QRegularExpression>
@@ -27,6 +29,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -100,6 +103,44 @@ void FileCompareView::buildUi()
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+
+    // 顶部路径栏：左右两侧显示当前文件的完整路径（过长时中间省略），
+    // 中间图标双击打开“文件比较”对话框并带入当前左右路径。
+    auto* headerRow = new QHBoxLayout;
+    headerRow->setContentsMargins(4, 2, 4, 2);
+    headerRow->setSpacing(4);
+
+    m_leftPathLabel = new QLabel(this);
+    m_leftPathLabel->setTextFormat(Qt::PlainText);
+    m_leftPathLabel->setFrameShape(QFrame::StyledPanel);
+    m_leftPathLabel->setMargin(3);
+    m_leftPathLabel->setMinimumWidth(60);
+    m_leftPathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    headerRow->addWidget(m_leftPathLabel, 1);
+
+    m_compareButton = new QToolButton(this);
+    m_compareButton->setIcon(UiIcons::icon(UiIcons::OpenFile));
+    m_compareButton->setIconSize(QSize(18, 18));
+    m_compareButton->setAutoRaise(true);
+    m_compareButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_compareButton->setToolTip(
+        tr("Double-click to compare other files with the current paths."));
+    m_compareButton->setCursor(Qt::PointingHandCursor);
+    headerRow->addWidget(m_compareButton, 0, Qt::AlignCenter);
+
+    m_rightPathLabel = new QLabel(this);
+    m_rightPathLabel->setTextFormat(Qt::PlainText);
+    m_rightPathLabel->setFrameShape(QFrame::StyledPanel);
+    m_rightPathLabel->setMargin(3);
+    m_rightPathLabel->setMinimumWidth(60);
+    m_rightPathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    headerRow->addWidget(m_rightPathLabel, 1);
+
+    m_leftPathLabel->installEventFilter(this);
+    m_rightPathLabel->installEventFilter(this);
+    m_compareButton->installEventFilter(this);
+    layout->addLayout(headerRow);
+    updateHeaderPaths();
 
     m_filterEdit = new QLineEdit(this);
     m_filterEdit->setClearButtonEnabled(true);
@@ -180,6 +221,48 @@ void FileCompareView::buildUi()
             [this]() { onPaneTextChanged(false); });
 }
 
+bool FileCompareView::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_compareButton && event->type() == QEvent::MouseButtonDblClick) {
+        const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (mouseEvent->button() == Qt::LeftButton) {
+            emit compareFilesRequested(m_leftDoc.path(), m_rightDoc.path());
+            return true;
+        }
+    } else if (event->type() == QEvent::Resize
+               && (watched == m_leftPathLabel || watched == m_rightPathLabel)) {
+        auto* label = static_cast<QLabel*>(watched);
+        updatePathLabelElision(label, label == m_leftPathLabel ? m_leftPathText
+                                                               : m_rightPathText);
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void FileCompareView::updateHeaderPaths()
+{
+    m_leftPathText = m_leftDoc.path();
+    m_rightPathText = m_rightDoc.path();
+    if (m_leftPathLabel) {
+        const QString tip = m_leftPathText.isEmpty() ? tr("(Empty)") : m_leftPathText;
+        m_leftPathLabel->setToolTip(tip);
+        updatePathLabelElision(m_leftPathLabel, m_leftPathText);
+    }
+    if (m_rightPathLabel) {
+        const QString tip = m_rightPathText.isEmpty() ? tr("(Empty)") : m_rightPathText;
+        m_rightPathLabel->setToolTip(tip);
+        updatePathLabelElision(m_rightPathLabel, m_rightPathText);
+    }
+}
+
+void FileCompareView::updatePathLabelElision(QLabel* label, const QString& fullText)
+{
+    if (!label)
+        return;
+    const QString text = fullText.isEmpty() ? tr("(Empty)") : fullText;
+    const int available = qMax(0, label->width() - 10);
+    label->setText(label->fontMetrics().elidedText(text, Qt::ElideMiddle, available));
+}
+
 void FileCompareView::applyEditorOptions()
 {
     // setEditorOptions 可能触发语法高亮 rehighlight()，产生非用户编辑的 textChanged。
@@ -219,6 +302,7 @@ bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPat
     m_leftModified = false;
     m_rightModified = false;
     m_currentDiffIndex = -1;
+    updateHeaderPaths();
 
     m_leftPane->setLanguageForFile(leftExtracted ? QString() : leftPath);
     m_rightPane->setLanguageForFile(rightExtracted ? QString() : rightPath);
@@ -273,6 +357,7 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
     }
 
     m_currentDiffIndex = -1;
+    updateHeaderPaths();
     m_bookmarks.clear();
     updatePanesFromModel(true);
     refresh();
@@ -294,6 +379,7 @@ bool FileCompareView::setTexts(const QString& leftText, const QString& rightText
     m_leftModified = false;
     m_rightModified = false;
     m_currentDiffIndex = -1;
+    updateHeaderPaths();
 
     m_leftPane->setLanguageForFile(leftName);
     m_rightPane->setLanguageForFile(rightName);
@@ -1150,6 +1236,7 @@ bool FileCompareView::saveLeftAs(const QString& path, QString* error)
     if (!m_leftDoc.save(path, error))
         return false;
     m_leftDoc.setPath(path);
+    updateHeaderPaths();
     m_leftIsFile = true;
     m_leftModified = false;
     m_leftDoc.setModified(false);
@@ -1167,6 +1254,7 @@ bool FileCompareView::saveRightAs(const QString& path, QString* error)
     if (!m_rightDoc.save(path, error))
         return false;
     m_rightDoc.setPath(path);
+    updateHeaderPaths();
     m_rightIsFile = true;
     m_rightModified = false;
     m_rightDoc.setModified(false);
