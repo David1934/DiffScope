@@ -17,7 +17,8 @@ QT += widgets printsupport network concurrent
 CONFIG += c++17 warn_on
 CONFIG -= qtquick
 
-DEFINES += QWM_VERSION=\\\"1.0.0\\\"
+VERSION = 1.1.0
+DEFINES += QWM_VERSION=\\\"$$VERSION\\\"
 
 INCLUDEPATH += $$PWD/src
 

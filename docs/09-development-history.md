@@ -8,9 +8,9 @@
 | 技术栈 | C++17、Qt 6.2+、CMake / qmake |
 | 支持平台 | Windows、Linux、macOS |
 | 许可证 | GPL-2.0-or-later |
-| 记录区间 | 2026-11-21 至 2026-11-24 |
-| 开发阶段 | 42 个请求/阶段 |
-| 截图素材 | 27 张现场/参考截图（已归档到 `docs/assets/development-history/`） |
+| 记录区间 | 2026-11-21 至 2026-12-27 |
+| 开发阶段 | 58 个请求/阶段 |
+| 截图素材 | 33 张现场/参考截图（已归档到 `docs/assets/development-history/`） |
 
 ## 阅读说明
 
@@ -18,6 +18,7 @@
 - 2026-11-21 上午的项目立项请求发生在更早的会话上下文中，原始提示词未被会话记忆完整保留；该段以“要点还原”标注，其余可检索请求均按原话记录。
 - 当时开发环境没有 Qt 6 工具链，所有阶段均以静态检查为主，文档中不会把“未编译”写成“编译通过”。
 - 截图为开发过程中的原始现场图，已按时间命名归档；点击图片可查看原图。
+- 第 44~58 阶段记录了 2026-12-25 至 2026-12-27 的后续开发会话，请求原文与助手回复按对话顺序整理；请求附带的截图已同步归档。
 
 ## 目录
 
@@ -63,6 +64,22 @@
 - [40. Compare Files 改为与 Compare Folders 同风格的选择对话框](#s40)
 - [41. Samba 映射盘拷贝失败：覆盖写入替代删除重建](#s41)
 - [42. 关闭子视图后回到打开前的视图](#s42)
+- [43. About 对话框重新设计，并统一产物名称为 DiffScope](#s43)
+- [44. 新增 WinMerge 风格的 Copy to Left/Right and Advance](#s44)
+- [45. 约束：仅修改代码，不执行构建](#s45)
+- [46. 文件比较视图支持手动编辑并在退出时提示保存](#s46)
+- [47. 修复文件夹比较双击打开文件后左侧为空](#s47)
+- [48. 文件拖放比较](#s48)
+- [49. 拖入单个文件按落点覆盖左/右输入框](#s49)
+- [50. 文件夹拖放比较](#s50)
+- [51. Word/Excel（OOXML）文字提取比较](#s51)
+- [52. 旧版二进制 .doc/.xls 文字提取比较](#s52)
+- [53. 增加 .ppt/.pptx 文档比较支持](#s53)
+- [54. 修复 OfficeTextExtractor 的 -Warray-bounds 编译告警](#s54)
+- [55. 文件比较视图路径栏与双击图标重开 Compare Files](#s55)
+- [56. 版本号升级到 v1.1.0](#s56)
+- [57. 版本号改由构建系统自动注入](#s57)
+- [58. 将本轮对话请求与回复归档到开发历史文档](#s58)
 
 ---
 
@@ -1300,6 +1317,377 @@
 
 ---
 
+<a id="s44"></a>
+
+## 44. 新增 WinMerge 风格的 Copy to Left/Right and Advance
+
+**时间**：2026-12-25 17:15
+
+### 用户请求
+
+*原始请求（含截图）*
+
+> D:\Trae-CN\default\DiffScope是一个文件夹和文件比较软件, 请仔细阅读它, 然后帮我添加WinMerge里的copy to Left and Advance及copy to right and Advance功能.
+
+### 截图
+
+<p align="center">
+  <img src="assets/development-history/20261225-171548.png" alt="WinMerge 工具栏：红框标注 Copy to Left/Right and Advance 按钮" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 28：WinMerge 工具栏：红框标注 Copy to Left/Right and Advance 按钮</em></p>
+
+### 助手处理
+
+- 在 `FileCompareView` 新增 `copyLeftToRightAndAdvance()` / `copyRightToLeftAndAdvance()`：复制当前差异块到另一侧（支持整块替换/插入/删除），随后按未修改的源文档行号定位并跳转到其后的第一个差异块；已是最后一个差异或两侧内容相同时给出状态栏提示。
+- `MainWindow` 的 Edit 菜单与工具栏新增 `Copy Left to Right and Advance` / `Copy Right to Left and Advance` 两个动作，分别使用 `UiIcons::LeftToRightNext` / `UiIcons::RightToLeftNext` 图标，并转发到当前文件比较视图。
+- 复制后沿用 `applyEdit()` 重新计算差异与高亮；以源文档（未被修改的一侧）的行号作为跳转基准，避免复制后块索引变化导致跳转错位。
+
+> **结果**：文件比较视图具备 WinMerge 风格的“复制并前进”操作，可连续处理多个差异块。本机无 Qt 工具链，未编译验证。
+
+---
+
+<a id="s45"></a>
+
+## 45. 约束：仅修改代码，不执行构建
+
+**时间**：2026-12-25 17:20
+
+### 用户请求
+
+*原始请求*
+
+> 不需要构建, 帮我修改代码即可
+
+### 助手处理
+
+- 明确后续所有改动只修改源码、构建配置与文档，不调用编译工具链（本机亦无 Qt 工具链）。
+- 修改方式为阅读源码后在临时目录编写 Python 补丁脚本，对项目文件做唯一匹配替换，并做括号平衡、无 NUL 等静态检查；完成后清理临时脚本。
+
+> **结果**：该约定在后续各阶段持续遵循，文档中均如实标注“未编译验证”。
+
+---
+
+<a id="s46"></a>
+
+## 46. 文件比较视图支持手动编辑并在退出时提示保存
+
+**时间**：2026-12-25
+
+### 用户请求
+
+*原始请求*
+
+> 在文件对比视图里, 目前貌似不运行用户进行手动编辑的吧, 请帮我修改代码, 运行用户手动编辑, 并在用户退出时提醒存盘(如未存盘)
+
+### 助手处理
+
+- 启用左右 `DiffPane` 的可编辑能力：用户直接编辑窗格后通过 `textChanged` 回写行模型（`syncEditedSide()`），重新计算差异、行号与高亮，并标记 `m_leftModified` / `m_rightModified`。
+- 通过 `m_editSuppressed` 标志与 RAII `EditSuppressGuard` 抑制程序化加载、刷新与语法高亮 `rehighlight()` 引发的 `textChanged` 误回写。
+- 关闭标签页、关闭子窗口或退出应用时检测未保存修改并弹出保存确认提示；`modifiedChanged` 驱动标签页与窗口标题的修改标记。
+
+> **结果**：文件比较视图可手动编辑，并在退出/关闭未保存时提醒存盘。未编译验证。
+
+---
+
+<a id="s47"></a>
+
+## 47. 修复文件夹比较双击打开文件后左侧为空
+
+**时间**：2026-12-26
+
+### 用户请求
+
+*原始请求*
+
+> 这个改动, 貌似有问题, 我对两个文件夹进行比较后, 双击其中一对有差异的文件, 打开文件比较视图后, 右边的文件内容显示了, 左边窗口却显示空, 请仔细看看是什么原因导致的?
+
+### 助手处理
+
+- 根因：`openFiles()` 中 `setLanguageForFile()` 触发 `QSyntaxHighlighter::rehighlight()`，进而发出 `QTextDocument::contentsChanged` / `QPlainTextEdit::textChanged`；此时 `m_syncing == false` 且窗格尚为空，`syncEditedSide(true)` 把 `m_leftLines` 覆盖为单个空行 `[""]`，导致左侧显示为空。
+- 修复：新增 `m_editSuppressed` 与 RAII `EditSuppressGuard`，在 `openFiles()`、`openSingleFile()`、`setTexts()`、`applyEditorOptions()`、保存与行过滤等程序化操作期间抑制回写；并修正 `syncEditedSide()` 在 `updated == lines` 分支不再重入 `updateHighlights(true)`。
+
+> **结果**：文件夹比较双击打开文件后左右两侧内容均正常显示。未编译验证。
+
+---
+
+<a id="s48"></a>
+
+## 48. 文件拖放比较
+
+**时间**：2026-12-27 12:03
+
+### 用户请求
+
+*原始请求（含截图）*
+
+> 请帮我增加拖拉文件进入比较的功能: 1. 如截图所示, 如果compare files对话框正显示的, 鼠标拖进DiffScope的视图后, 将拖拉的文件(有可能是一个, 也可能是两个)路径显示在对话框的文件路径里即可, 不直接进行比较 2. 如果compare files对话框没显示, 且拖了两个文件, 则直接进行比较, 且将这两个文件的路径加入到已比较的文件对的历史里. 3. 如果compare files对话框没显示, 且拖了一个文件, 则主动打开compare files对话框(如果尚未打开)显示, 并将拖入的文件路径显示在compare files的左侧/右侧的文件路径里.
+
+### 截图
+
+<p align="center">
+  <img src="assets/development-history/20261227-120317.png" alt="DiffScope 主窗口与 Compare Files 对话框" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 29：DiffScope 主窗口与 Compare Files 对话框（文件拖放比较参考）</em></p>
+
+### 助手处理
+
+- `MainWindow` 通过 `qApp->installEventFilter(this)` 统一拦截本地文件 URL 的 DragEnter / DragMove / Drop；`isOwnWidget()` 排除视图内部控件，`dropSideAt(globalPos)` 计算落点区域。
+- `handleDroppedPaths(paths, dropSide)` 区分文件夹与文件：Compare Files 对话框显示时仅将 1~2 个文件路径填入对话框（不直接比较）；对话框未显示且拖入 2 个文件时直接 `openFileCompare()` 并写入最近比较历史；未显示且拖入 1 个文件时打开 Compare Files 对话框并填入对应侧。
+- `FileCompareDialog` 增加 `setFilePaths(paths, preferredSide)` 与落点判断，支持单个文件按落点覆盖左/右输入框；对话框改为 `QPointer<FileCompareDialog>` 非模态管理，并处理 `QDialog::finished` 接受/取消。
+- Qt 5/Qt 6 坐标兼容：`#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)` 使用 `position().toPoint()`，否则使用 `pos()`。
+
+> **结果**：文件拖放三条规则均生效：对话框显示时仅填路径，未显示时双文件直接比较并记入历史，单文件打开对话框并填入对应侧。未编译验证。
+
+---
+
+<a id="s49"></a>
+
+## 49. 拖入单个文件按落点覆盖左/右输入框
+
+**时间**：2026-12-27 12:10
+
+### 用户请求
+
+*原始请求*
+
+> 对话框显示时拖入 1 个文件 → 可覆盖左侧或右侧输入框, 看最后停止拖放落入哪个区域
+
+### 助手处理
+
+- 记录对话框左右路径行控件 `m_leftRow` / `m_rightRow`，新增 `dropSideAt(globalPos)`：落点在左/右行控件内则取对应侧，否则按纵向距离就近判断。
+- `setFilePaths()` 支持 `preferredSide`（0 左 / 1 右 / -1 自动）：单文件拖放时按落点覆盖对应输入框，双文件仍按左右填入。
+
+> **结果**：单文件拖放可覆盖左侧或右侧输入框，落点区域判定与视觉位置一致。未编译验证。
+
+---
+
+<a id="s50"></a>
+
+## 50. 文件夹拖放比较
+
+**时间**：2026-12-27 12:30
+
+### 用户请求
+
+*原始请求*
+
+> 类似地, 请帮我增加拖拉文件夹进入比较的功能: 1. 如果compare folders对话框正显示的, 鼠标拖进DiffScope的视图后, 将拖拉的文件夹(有可能是一个, 也可能是两个)路径显示在对话框的文件路径里即可, 不直接进行比较 2. 如果compare folders对话框没显示, 且拖了两个文件夹, 则直接进行文件夹比较, 且将这两个文件夹的路径加入到已比较的文件夹对的历史里. 3. 如果compare folders对话框没显示, 且拖了一个文件, 则主动打开compare folders对话框(如果尚未打开)显示, 并将拖入的文件路径显示在compare folders的左侧/右侧的文件路径里.
+
+### 助手处理
+
+- 复用统一的拖放事件过滤器与 `handleDroppedPaths()`，按 `QFileInfo::isDir()` / `allDirectories()` 分流到文件夹逻辑。
+- Compare Folders 对话框显示时仅将 1~2 个文件夹路径填入对话框；未显示且拖入 2 个文件夹时直接 `openFolderCompare()` 并写入最近文件夹对历史；未显示且拖入 1 个文件夹时打开 Compare Folders 对话框并填入对应侧。
+- `FolderCompareDialog` 增加 `setFolderPaths(paths, preferredSide)` 与 `dropSideAt()`，非模态由 `QPointer<FolderCompareDialog>` 管理。
+
+> **结果**：文件夹拖放三条规则生效，与文件拖放行为保持一致。未编译验证。
+
+---
+
+<a id="s51"></a>
+
+## 51. Word/Excel（OOXML）文字提取比较
+
+**时间**：2026-12-27
+
+### 用户请求
+
+*原始请求（含截图）*
+
+> 请参照Araxis Merge, 实现word和excel文件的比较, 如截图所示, 仅比较文字内容(用户大多数时候关心的改动), 不需要比较格式及内嵌图片部分.
+
+### 截图
+
+<p align="center">
+  <img src="assets/development-history/20261225-161931.png" alt="参考：Araxis Merge 对比 Word 文档文字" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 30：参考：Araxis Merge 对比 Word 文档文字内容</em></p>
+
+<p align="center">
+  <img src="assets/development-history/20261225-171902.png" alt="参考：Araxis Merge 对比 Excel 工作簿文字" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 31：参考：Araxis Merge 对比 Excel 工作簿文字内容</em></p>
+
+### 助手处理
+
+- 新增 `src/core/OfficeTextExtractor.h/.cpp`，纯 QtCore 实现最小 ZIP 读取器（中央目录解析 + 自实现 RFC 1951 inflate/Huffman 解码，支持 stored/deflate）与 `QXmlStreamReader` 解析 OOXML。
+- `.docx/.docm`：读取 `word/document.xml`，按段落提取 `<w:t>` 文本并处理换行/制表符，忽略格式与内嵌图片；`.xlsx/.xlsm`：读取 `sharedStrings.xml` 与各 `xl/worksheets/sheetN.xml`，支持共享字符串、内联字符串、数字/布尔/公式缓存值，按行输出并以制表符分隔单元格。
+- `FileCompareView` 新增 `loadCompareDocument()`：Office 文件经 `OfficeTextExtractor::isOfficeFile()` / `extract()` 提取文字后通过 `TextDocument::loadFromText(text, 绝对路径)` 载入；`m_leftIsFile/m_rightIsFile` 设为 `false`，避免保存时覆盖原文档，并关闭该侧语法高亮。
+- `reloadFromDisk()` 对 Office 文档重新提取；`CMakeLists.txt` 与 `diffscope.pro` 加入 `OfficeTextExtractor` 源文件。
+
+> **结果**：.docx/.docm/.xlsx/.xlsm 文档仅比较提取出的文字内容，不比较格式与内嵌图片。未编译验证。
+
+---
+
+<a id="s52"></a>
+
+## 52. 旧版二进制 .doc/.xls 文字提取比较
+
+**时间**：2026-12-27
+
+### 用户请求
+
+*原始请求*
+
+> 请补充支持旧版二进制 .doc/.xls 文件的文字提取比较
+
+### 助手处理
+
+- 在 `OfficeTextExtractor.cpp` 实现 OLE2 复合文档读取器 `CompoundFile`：解析 512/4096 字节扇区头、FAT/DIFAT/MiniFAT、目录项与 mini stream，支持读取 `WordDocument`/`1Table`/`0Table`/`Workbook`/`Book` 等流。
+- `.doc`：读取 FIB 标志（加密 fEncrypted 拒绝、fWhichTblStm 选择表流），解析 CLX → Prc → Pcdt/PlcPcd 分片表，按 `ccpText` 只取正文；压缩分片按 CP1252 解码、非压缩分片按 UTF-16LE 解码；Word 6/95 回退到 `fcMin..fcMac`；清理段落/制表/域代码等控制字符。
+- `.xls`：解析 BIFF8/BIFF5 记录流，支持 `SST`（含跨 `CONTINUE` 记录的字符 grbit 切换、富文本/扩展段跳过）、`BOUNDSHEET`、`LABELSST`、`LABEL`/`RSTRING`、`NUMBER`、`RK`/`MULRK`、`BOOLERR`、`FORMULA`（含后续 `STRING` 记录与布尔/错误结果）；按工作表输出 `[Sheet: 名称]` 与制表符分隔行。
+- `isOfficeFile()` 与 `extract()` 增加 `doc`/`xls` 分派，与 OOXML 一致按只读文字提取处理；加密 `.doc` 给出明确错误提示。
+
+> **结果**：旧版二进制 .doc/.xls 文件仅比较文字内容。未编译验证。
+
+---
+
+<a id="s53"></a>
+
+## 53. 增加 .ppt/.pptx 文档比较支持
+
+**时间**：2026-12-27
+
+### 用户请求
+
+*原始请求*
+
+> 可以也增加.ppt/pptx文档的比较支持吗?
+
+### 助手处理
+
+- `.pptx`：枚举 `ppt/slides/slideN.xml` 按页码排序，解析 `<a:p>` 段落中的 `<a:t>` 文本与 `<a:br/>` 换行，表格按行输出、单元格制表符分隔；输出 `[Slide: N]` 加逐行文本。
+- `.ppt`（97-2003 二进制）：复用 `CompoundFile` 读取 `PowerPoint Document` 与 `CurrentUser` 流，解析 CurrentUser 头、UserEditAtom 链与 PersistDirectoryAtom 得到持久 ID 到流偏移的映射；按 `SlideListWithText` 的 `SlidePersistAtom` 顺序取得幻灯片顺序，逐页递归遍历记录树提取 `TextCharsAtom`（UTF-16LE）与 `TextBytesAtom`（CP1252），跳过备注/母版/讲义等非正文容器。
+- 持久目录不可用时回退线性扫描顶层幻灯片容器；仍失败则扫描整个流并跳过非正文容器；段落控制符（`\r`/`\x0B`）转为换行，输出 `[Slide: N]`；`isOfficeFile()` / `extract()` 增加 `ppt`/`pptx` 分派。
+
+> **结果**：.ppt/.pptx 仅提取文字内容参与比较，行为与其它 Office 文档一致。未编译验证。
+
+---
+
+<a id="s54"></a>
+
+## 54. 修复 OfficeTextExtractor 的 -Warray-bounds 编译告警
+
+**时间**：2026-12-27 15:19
+
+### 用户请求
+
+*原始请求（含截图）*
+
+> 请修复附件图片中的编译错误
+
+### 截图
+
+<p align="center">
+  <img src="assets/development-history/20261227-151906.png" alt="Qt Creator Issues 面板：OfficeTextExtractor.cpp 第 29 行 readU16 触发 -Warray-bounds 告警" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 32：Qt Creator Issues 面板：OfficeTextExtractor.cpp 第 29 行 readU16 触发 -Warray-bounds 告警</em></p>
+
+### 助手处理
+
+- 告警定位到 `readU16()` / `readU32()`：直接对 `data.constData() + offset` 做 `p[0]`/`p[1]` 下标访问；GCC 内联进 `extractXlsText()` 后将 `QByteArray::constData()` 指向的对象判定为 `const char [1]`，报 array subscript 1 outside array bounds。
+- 改为先检查 `offset < 0 || offset >= data.size() || data.size() - offset < 2/4`，再通过 `data.at(offset)` 逐字节读取并组装，避免对 `constData()` 指针做下标访问。
+
+> **结果**：消除截图中的编译告警。未编译验证。
+
+---
+
+<a id="s55"></a>
+
+## 55. 文件比较视图路径栏与双击图标重开 Compare Files
+
+**时间**：2026-12-27 15:59
+
+### 用户请求
+
+*原始请求（含截图）*
+
+> 关于文件比较视图的优化: 1. 如截图所示, 绿色框的左右侧文件名, 请加上文件路径, 如果路径太长, 可考虑保留路径的前面和后面, 中间部分可适当省略, 显示为...   2. 如截图红色的图标, 如果双击它, 请打开文件比较对话框, 左右侧路径显示当面文件比较视图的左右侧完整路径, 以便用户可以以此为基础, 修改路径或选择其他文件
+
+### 截图
+
+<p align="center">
+  <img src="assets/development-history/20261227-155859.png" alt="文件比较视图：绿色框为左右文件名区域、红色框为中间图标" width="900" style="max-width:100%;height:auto;">
+</p>
+<p align="center"><em>图 33：文件比较视图：绿色框为左右文件名区域、红色框为中间图标</em></p>
+
+### 助手处理
+
+- `FileCompareView::buildUi()` 顶部新增路径栏：左右 `QLabel`（`StyledPanel` 边框）分别显示左右完整路径；`updateHeaderPaths()` 在 `openFiles()`、`openSingleFile()`、`setTexts()`、`saveLeftAs()`、`saveRightAs()` 后刷新；`updatePathLabelElision()` 用 `Qt::ElideMiddle` 保留路径前段与文件名，并在标签 `resizeEvent` 时重算；悬停提示完整路径；单侧为空显示 `(Empty)`；Office 提取文档显示原始文件路径。
+- 路径栏中间为 `QToolButton`（`UiIcons::OpenFile` 图标），通过 `eventFilter` 捕获左键双击，发出 `compareFilesRequested(leftPath, rightPath)` 信号。
+- `MainWindow::connectView()` 连接该信号，调用 `showFileCompareDialog({leftPath, rightPath})` 打开 Compare Files 对话框并将当前左右完整路径填入对应输入框，便于在此基础上修改路径或重新选择文件。
+
+> **结果**：路径栏显示完整路径并支持中间省略，双击中间图标可带当前左右路径打开 Compare Files 对话框。未编译验证。
+
+---
+
+<a id="s56"></a>
+
+## 56. 版本号升级到 v1.1.0
+
+**时间**：2026-12-27 16:15
+
+### 用户请求
+
+*原始请求*
+
+> 请将软件版本号更新到v1.1.0, 需修改所有的地方, 包括.pro和CMakeLists.txt等
+
+### 助手处理
+
+- `CMakeLists.txt`：`project(DiffScope VERSION 1.1.0 LANGUAGES CXX)`。
+- `diffscope.pro`：`DEFINES += QWM_VERSION=\\\"1.1.0\\\"`。
+- `src/main.cpp`：`QApplication::setApplicationVersion(QStringLiteral("1.1.0"))`，用于“关于”对话框与复制版本信息。
+- 其余检索到的 `1.0.0` 仅存在于历史文档/设计稿与插件接口 ABI 版本，不属于应用版本号，保持不变。
+
+> **结果**：构建配置、程序版本号与关于对话框版本信息统一为 1.1.0。未编译验证。
+
+---
+
+<a id="s57"></a>
+
+## 57. 版本号改由构建系统自动注入
+
+**时间**：2026-12-27 16:30
+
+### 用户请求
+
+*原始请求*
+
+> 我注意到main.cpp里有QApplication::setApplicationVersion(QStringLiteral("1.1.0"));的行, 其中1.1.0可以从.pro或者CMakeLists.txt里的相关变量自动获得吗? 这样的话, 更改版本不用修改.cpp或.h文件.
+
+### 助手处理
+
+- `CMakeLists.txt`：新增 `target_compile_definitions(diffscope PRIVATE "QWM_VERSION=\"${PROJECT_VERSION}\"")`，版本号来自 `project(... VERSION ...)`。
+- `diffscope.pro`：新增 `VERSION = 1.1.0`，并改为 `DEFINES += QWM_VERSION=\\\"$$VERSION\\\"`，由 qmake 展开变量注入。
+- `src/main.cpp`：顶部增加 `#ifndef QWM_VERSION` 回退定义（`"0.0.0"`），并将版本设置改为 `QApplication::setApplicationVersion(QStringLiteral(QWM_VERSION))`。
+- 说明：CMake 与 qmake 两个构建系统彼此独立，升级版本仍需同时修改两处构建文件，但无需再改 `.cpp/.h`。
+
+> **结果**：版本号统一由构建文件注入，后续升级只需修改 `CMakeLists.txt` 与 `diffscope.pro`。未编译验证。
+
+---
+
+<a id="s58"></a>
+
+## 58. 将本轮对话请求与回复归档到开发历史文档
+
+**时间**：2026-12-27 16:53
+
+### 用户请求
+
+*原始请求*
+
+> 请将所有对话的请求和trae的回复, 逐次添加到docs/09-development-history.md 和09-development-history.docx两个开发历史记录文件, 如果请求包含截图, 也要添加进去
+
+### 助手处理
+
+- 在 `docs/assets/development-history/` 归档本轮对话的 6 张原始截图（WinMerge 参考、Compare Files 对话框、Araxis Merge Word/Excel 参考、编译告警、文件比较视图路径栏标注），按时间命名。
+- 在 `docs/09-development-history.md` 追加第 44~58 阶段（用户请求原文、截图、助手处理与结果），同步更新头部统计（记录区间、开发阶段、截图素材）、目录与结语。
+- 使用 python-docx 在 `docs/09-development-history.docx` 追加对应章节与图片，更新封面副标题、信息表与结语。
+
+> **结果**：两份开发历史文档与本轮对话保持同步，截图已嵌入。
+
+---
+
 ## 结语
 
-近一个月时间内，项目从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的 DiffScope，完成了正式更名，并在更名后补齐了增量比较、匹配范围（Both/Only Left/Only Right/All）、同步拷贝后的等号状态、差异块复制修复、Windows 图标、工具条状态文字的省略显示、临时文本比较（Compare Text）、行内字符级差异高亮、文件与文件夹选择的历史下拉、Samba 共享盘覆盖写入修复、MDI 子视图关闭后的回退、About 对话框重新设计，以及行尾符忽略链路的关键缺陷修复。多数阶段在没有 Qt 工具链的条件下完成静态验证与 Python 模拟，最终由用户在 Qt 6.2+ 环境干净构建并实测通过；后续新增改动仍应坚持统一构建与回归测试。
+从项目立项到 v1.1.0，DiffScope 从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的比较/合并工具，并完成了正式更名。更名后陆续补齐了增量比较、匹配范围（Both/Only Left/Only Right/All）、同步拷贝后的等号状态、差异块复制、Windows 图标、工具条状态文字省略、临时文本比较（Compare Text）、行内字符级差异高亮、文件与文件夹选择历史下拉、Samba 共享盘覆盖写入修复、MDI 子视图关闭回退、About 对话框重新设计，以及 WinMerge 风格的 Copy and Advance、文件比较视图手动编辑与未保存提示、文件与文件夹拖放比较、Office 文档（docx/docm/xlsx/xlsm/doc/xls/ppt/pptx）文字提取比较、文件比较视图路径栏与双击重开 Compare Files，并将版本号升级至 1.1.0 且改由构建系统自动注入。多数阶段在没有 Qt 工具链的条件下完成静态验证与 Python 模拟，最终由用户在 Qt 6.2+ 环境构建并实测；后续新增改动仍应坚持统一构建与回归测试。

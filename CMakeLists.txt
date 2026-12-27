@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(DiffScope VERSION 1.0.0 LANGUAGES CXX)
+project(DiffScope VERSION 1.1.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # 全局设置
@@ -118,6 +118,8 @@ add_executable(diffscope
 
 set_target_properties(diffscope PROPERTIES OUTPUT_NAME "DiffScope")
 
+# 版本号统一取自 project(... VERSION x.y.z)，以 QWM_VERSION 宏注入源码。
+target_compile_definitions(diffscope PRIVATE "QWM_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(diffscope PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(diffscope PRIVATE

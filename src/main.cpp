@@ -23,6 +23,12 @@
 #include <cstdio>
 #include <cstring>
 
+// 版本号由构建系统注入（CMakeLists.txt 的 project VERSION / diffscope.pro 的 VERSION），
+// 升级版本只需修改构建文件；未定义时回退到占位版本。
+#ifndef QWM_VERSION
+#  define QWM_VERSION "1.0.0"
+#endif
+
 namespace {
 
 void printUsage()
@@ -84,7 +90,7 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("DiffScope"));
     QApplication::setApplicationName(QStringLiteral("DiffScope"));
-    QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QApplication::setApplicationVersion(QStringLiteral(QWM_VERSION));
     // 优先使用多尺寸 ICO；ICO 图像插件不可用时回退到内嵌 SVG。
     QIcon windowIcon(QStringLiteral(":/icons/app.ico"));
     if (windowIcon.isNull())
