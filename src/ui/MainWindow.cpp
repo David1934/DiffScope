@@ -100,6 +100,18 @@ QString imageFileFilter()
     return QObject::tr("Image files (%1);;All files (*)").arg(patterns.join(QLatin1Char(' ')));
 }
 
+// 判断拖入的路径是否全部为已存在的文件夹。
+bool allDirectories(const QStringList& paths)
+{
+    if (paths.isEmpty())
+        return false;
+    for (const QString& path : paths) {
+        if (!QFileInfo(path).isDir())
+            return false;
+    }
+    return true;
+}
+
 // 从拖放数据中提取本地文件路径（忽略非本地 URL）。
 QStringList localFilePaths(const QMimeData* mimeData)
 {
@@ -476,10 +488,54 @@ void MainWindow::showFileCompareDialog(const QStringList& droppedPaths)
     m_fileDialog->activateWindow();
 }
 
+void MainWindow::showFolderCompareDialog(const QStringList& droppedPaths)
+{
+    if (!m_folderDialog) {
+        auto* dialog = new FolderCompareDialog(this);
+        // 非模态显示：对话框打开时仍可向主窗口拖入文件夹填充路径。
+        connect(dialog, &QDialog::finished, this, [this](int result) {
+            FolderCompareDialog* finishedDialog = m_folderDialog.data();
+            m_folderDialog.clear();
+            if (!finishedDialog)
+                return;
+            const QString left = finishedDialog->leftFolder();
+            const QString right = finishedDialog->rightFolder();
+            finishedDialog->deleteLater();
+            if (result == QDialog::Accepted)
+                openFolderCompare(left, right);
+        });
+        m_folderDialog = dialog;
+    }
+    if (!droppedPaths.isEmpty())
+        m_folderDialog->setFolderPaths(droppedPaths);
+    m_folderDialog->show();
+    m_folderDialog->raise();
+    m_folderDialog->activateWindow();
+}
+
 void MainWindow::handleDroppedPaths(const QStringList& paths, int dropSide)
 {
     if (paths.isEmpty())
         return;
+
+    // 文件夹拖放：与文件拖放分开处理。
+    if (allDirectories(paths)) {
+        // 1) Compare Folders 对话框正在显示：只把路径填入对话框，不直接比较。
+        if (m_folderDialog && m_folderDialog->isVisible()) {
+            m_folderDialog->setFolderPaths(paths.mid(0, 2), dropSide);
+            m_folderDialog->raise();
+            m_folderDialog->activateWindow();
+            return;
+        }
+        // 2) 拖入两个文件夹：直接比较并记入最近比较历史（openFolderCompare 内 rememberPair）。
+        if (paths.size() >= 2) {
+            openFolderCompare(paths.at(0), paths.at(1));
+            return;
+        }
+        // 3) 拖入单个文件夹：打开 Compare Folders 对话框并填入路径。
+        showFolderCompareDialog(paths.mid(0, 1));
+        return;
+    }
 
     // 1) Compare Files 对话框正在显示：只把路径填入对话框，不直接比较。
     if (m_fileDialog && m_fileDialog->isVisible()) {
@@ -509,15 +565,16 @@ bool MainWindow::isOwnWidget(QWidget* widget) const
         && (widget == m_fileDialog.data() || m_fileDialog->isAncestorOf(widget))) {
         return true;
     }
+    if (m_folderDialog
+        && (widget == m_folderDialog.data() || m_folderDialog->isAncestorOf(widget))) {
+        return true;
+    }
     return false;
 }
 
 void MainWindow::pickAndCompareFolders()
 {
-    FolderCompareDialog dialog(this);
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    openFolderCompare(dialog.leftFolder(), dialog.rightFolder());
+    showFolderCompareDialog();
 }
 
 void MainWindow::pickAndCompareImages()
@@ -1766,16 +1823,24 @@ bool MainWindow::eventFilter(QObject* eventObject, QEvent* event)
         if (isOwnWidget(target) && dropEvent->mimeData()->hasUrls()) {
             if (event->type() == QEvent::Drop) {
                 int dropSide = -1;
-                // 落在 Compare Files 对话框上时，按落点判断覆盖左侧还是右侧输入框。
-                if (m_fileDialog && m_fileDialog->isVisible() && target
-                    && (target == m_fileDialog.data()
-                        || m_fileDialog->isAncestorOf(target))) {
+                // 落在 Compare Files / Compare Folders 对话框上时，
+                // 按落点判断覆盖左侧还是右侧输入框。
+                if (target) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
                     const QPoint pos = dropEvent->position().toPoint();
 #else
                     const QPoint pos = dropEvent->pos();
 #endif
-                    dropSide = m_fileDialog->dropSideAt(target->mapToGlobal(pos));
+                    const QPoint globalPos = target->mapToGlobal(pos);
+                    if (m_fileDialog && m_fileDialog->isVisible()
+                        && (target == m_fileDialog.data()
+                            || m_fileDialog->isAncestorOf(target))) {
+                        dropSide = m_fileDialog->dropSideAt(globalPos);
+                    } else if (m_folderDialog && m_folderDialog->isVisible()
+                               && (target == m_folderDialog.data()
+                                   || m_folderDialog->isAncestorOf(target))) {
+                        dropSide = m_folderDialog->dropSideAt(globalPos);
+                    }
                 }
                 handleDroppedPaths(localFilePaths(dropEvent->mimeData()), dropSide);
             } else {

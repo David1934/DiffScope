@@ -59,6 +59,8 @@ void FolderCompareDialog::buildUi()
 
     const QPair<QWidget*, QPushButton*> leftRow = makeFolderRow(&m_leftEdit);
     const QPair<QWidget*, QPushButton*> rightRow = makeFolderRow(&m_rightEdit);
+    m_leftRow = leftRow.first;
+    m_rightRow = rightRow.first;
     foldersForm->addRow(tr("Left folder:"), leftRow.first);
     foldersForm->addRow(tr("Right folder:"), rightRow.first);
 
@@ -153,6 +155,46 @@ QString FolderCompareDialog::leftFolder() const
 QString FolderCompareDialog::rightFolder() const
 {
     return m_rightEdit->currentText().trimmed();
+}
+
+void FolderCompareDialog::setFolderPaths(const QStringList& paths, int preferredSide)
+{
+    if (paths.isEmpty())
+        return;
+    if (paths.size() >= 2) {
+        // 两个文件夹按拖入顺序分别填入左、右两侧。
+        m_leftEdit->setCurrentText(paths.at(0));
+        m_rightEdit->setCurrentText(paths.at(1));
+        return;
+    }
+    // 单个文件夹：按拖放落入的区域覆盖对应输入框，默认左侧。
+    if (preferredSide == 1)
+        m_rightEdit->setCurrentText(paths.at(0));
+    else
+        m_leftEdit->setCurrentText(paths.at(0));
+}
+
+int FolderCompareDialog::dropSideAt(const QPoint& globalPos) const
+{
+    // 落在某一行控件上则直接判定；否则按与两行中心的纵向距离就近选择。
+    const QWidget* rows[2] = { m_leftRow, m_rightRow };
+    int nearest = -1;
+    int bestDistance = 0;
+    for (int side = 0; side < 2; ++side) {
+        const QWidget* row = rows[side];
+        if (!row)
+            continue;
+        const QPoint local = row->mapFromGlobal(globalPos);
+        if (row->rect().contains(local))
+            return side;
+        const int centerY = row->mapToGlobal(row->rect().center()).y();
+        const int distance = qAbs(globalPos.y() - centerY);
+        if (nearest < 0 || distance < bestDistance) {
+            nearest = side;
+            bestDistance = distance;
+        }
+    }
+    return nearest;
 }
 
 QStringList FolderCompareDialog::excludedDirectories() const
