@@ -6,6 +6,7 @@
 #include "OverviewBar.h"
 #include "Theme.h"
 #include "core/BackupManager.h"
+#include "core/OfficeTextExtractor.h"
 #include "core/PluginManager.h"
 #include "core/Settings.h"
 
@@ -51,6 +52,25 @@ struct EditSuppressGuard
     bool& m_flag;
     bool m_previous;
 };
+
+// 加载用于文本比较的文档：Office 文档（docx/xlsx/pptx 等）仅提取文字内容参与比较；
+// 提取出的文档不视为可回写的原始文件，避免保存时覆盖原文档。
+bool loadCompareDocument(const QString& path, TextDocument* document, bool* extracted,
+                         QString* error)
+{
+    if (extracted)
+        *extracted = false;
+    if (OfficeTextExtractor::isOfficeFile(path)) {
+        QString text;
+        if (!OfficeTextExtractor::extract(path, &text, error))
+            return false;
+        document->loadFromText(text, QFileInfo(path).absoluteFilePath());
+        if (extracted)
+            *extracted = true;
+        return true;
+    }
+    return document->load(path, error, Settings::instance().fileEncoding());
+}
 
 QStringList replaceRange(const QStringList& lines, int start, int count,
                          const QStringList& replacement)
@@ -172,12 +192,13 @@ void FileCompareView::applyEditorOptions()
 bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPath,
                                 QString* error)
 {
-    const TextEncoding encoding = Settings::instance().fileEncoding();
     TextDocument leftDoc;
-    if (!leftDoc.load(leftPath, error, encoding))
+    bool leftExtracted = false;
+    if (!loadCompareDocument(leftPath, &leftDoc, &leftExtracted, error))
         return false;
     TextDocument rightDoc;
-    if (!rightDoc.load(rightPath, error, encoding))
+    bool rightExtracted = false;
+    if (!loadCompareDocument(rightPath, &rightDoc, &rightExtracted, error))
         return false;
     if (leftDoc.isBinary() || rightDoc.isBinary()) {
         if (error)
@@ -192,14 +213,15 @@ bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPat
     m_rightDoc = rightDoc;
     m_leftLines = leftDoc.plainLines();
     m_rightLines = rightDoc.plainLines();
-    m_leftIsFile = true;
-    m_rightIsFile = true;
+    // Office 文档仅展示提取出的文字内容，不把原文件当作可保存的文本文件。
+    m_leftIsFile = !leftExtracted;
+    m_rightIsFile = !rightExtracted;
     m_leftModified = false;
     m_rightModified = false;
     m_currentDiffIndex = -1;
 
-    m_leftPane->setLanguageForFile(leftPath);
-    m_rightPane->setLanguageForFile(rightPath);
+    m_leftPane->setLanguageForFile(leftExtracted ? QString() : leftPath);
+    m_rightPane->setLanguageForFile(rightExtracted ? QString() : rightPath);
     m_bookmarks.clear();
     updatePanesFromModel(true);
     refresh();
@@ -212,7 +234,8 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
                                      QString* error)
 {
     TextDocument document;
-    if (!document.load(path, error, Settings::instance().fileEncoding()))
+    bool extracted = false;
+    if (!loadCompareDocument(path, &document, &extracted, error))
         return false;
     if (document.isBinary()) {
         if (error)
@@ -226,9 +249,9 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
     if (leftSide) {
         m_leftDoc = document;
         m_leftLines = lines;
-        m_leftIsFile = true;
+        m_leftIsFile = !extracted;
         m_leftModified = false;
-        m_leftPane->setLanguageForFile(path);
+        m_leftPane->setLanguageForFile(extracted ? QString() : path);
 
         m_rightDoc = TextDocument();
         m_rightLines.clear();
@@ -238,9 +261,9 @@ bool FileCompareView::openSingleFile(const QString& path, bool leftSide,
     } else {
         m_rightDoc = document;
         m_rightLines = lines;
-        m_rightIsFile = true;
+        m_rightIsFile = !extracted;
         m_rightModified = false;
-        m_rightPane->setLanguageForFile(path);
+        m_rightPane->setLanguageForFile(extracted ? QString() : path);
 
         m_leftDoc = TextDocument();
         m_leftLines.clear();
@@ -1263,33 +1286,23 @@ void FileCompareView::reloadFromDisk()
     if (isModified())
         return;
 
-    if (m_leftIsFile && m_rightIsFile) {
+    // Office 文档不标记为可回写文件，但重新加载时同样需要重新提取文字内容。
+    const bool leftOffice = OfficeTextExtractor::isOfficeFile(m_leftDoc.path());
+    const bool rightOffice = OfficeTextExtractor::isOfficeFile(m_rightDoc.path());
+    if ((m_leftIsFile || leftOffice) && (m_rightIsFile || rightOffice)) {
         QString error;
         if (!openFiles(m_leftDoc.path(), m_rightDoc.path(), &error)) {
             emit statusMessage(error);
             return;
         }
-    } else if (m_leftIsFile || m_rightIsFile) {
-        const bool leftSide = m_leftIsFile;
+    } else if (m_leftIsFile || m_rightIsFile || leftOffice || rightOffice) {
+        const bool leftSide = m_leftIsFile || leftOffice;
         const QString path = leftSide ? m_leftDoc.path() : m_rightDoc.path();
-        TextDocument document;
         QString error;
-        if (!document.load(path, &error, Settings::instance().fileEncoding())) {
+        if (!openSingleFile(path, leftSide, &error)) {
             emit statusMessage(error);
             return;
         }
-        if (leftSide) {
-            m_leftDoc = document;
-            m_leftLines = document.plainLines();
-            m_leftModified = false;
-        } else {
-            m_rightDoc = document;
-            m_rightLines = document.plainLines();
-            m_rightModified = false;
-        }
-        updatePanesFromModel(true);
-        refresh();
-        emit modifiedChanged(isModified());
     }
     emit statusMessage(tr("Reloaded files from disk."));
 }

@@ -32,6 +32,7 @@ set(QWM_CORE_SOURCES
     src/core/FolderCompareEngine.cpp
     src/core/LanguageManager.cpp
     src/core/MergeEngine.cpp
+    src/core/OfficeTextExtractor.cpp
     src/core/PatchEngine.cpp
     src/core/PluginManager.cpp
     src/core/ReportWriter.cpp
@@ -51,6 +52,7 @@ set(QWM_CORE_HEADERS
     src/core/FolderCompareEngine.h
     src/core/LanguageManager.h
     src/core/MergeEngine.h
+    src/core/OfficeTextExtractor.h
     src/core/PatchEngine.h
     src/core/PluginInterface.h
     src/core/PluginManager.h
