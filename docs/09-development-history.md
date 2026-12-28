@@ -8,8 +8,8 @@
 | 技术栈 | C++17、Qt 6.2+、CMake / qmake |
 | 支持平台 | Windows、Linux、macOS |
 | 许可证 | GPL-2.0-or-later |
-| 记录区间 | 2026-11-21 至 2026-12-27 |
-| 开发阶段 | 58 个请求/阶段 |
+| 记录区间 | 2026-11-21 至 2026-12-28 |
+| 开发阶段 | 59 个请求/阶段 |
 | 截图素材 | 33 张现场/参考截图（已归档到 `docs/assets/development-history/`） |
 
 ## 阅读说明
@@ -19,6 +19,7 @@
 - 当时开发环境没有 Qt 6 工具链，所有阶段均以静态检查为主，文档中不会把“未编译”写成“编译通过”。
 - 截图为开发过程中的原始现场图，已按时间命名归档；点击图片可查看原图。
 - 第 44~58 阶段记录了 2026-12-25 至 2026-12-27 的后续开发会话，请求原文与助手回复按对话顺序整理；请求附带的截图已同步归档。
+- 第 59 阶段记录了 2026-12-28 新增的 PDF 文档（.pdf）文本内容比较支持。
 
 ## 目录
 
@@ -80,6 +81,7 @@
 - [56. 版本号升级到 v1.1.0](#s56)
 - [57. 版本号改由构建系统自动注入](#s57)
 - [58. 将本轮对话请求与回复归档到开发历史文档](#s58)
+- [59. PDF 文档文本内容比较支持](#s59)
 
 ---
 
@@ -1688,6 +1690,38 @@
 
 ---
 
+<a id="s59"></a>
+
+## 59. PDF 文档文本内容比较支持
+
+**时间**：2026-12-28 14:11
+
+### 用户请求
+
+*原始请求*
+
+> 可以也增加.pdf文档的文本内容比较支持吗?
+>
+> 请看看是否可以增加.pdf文档的文本内容比较支持?
+>
+> Continue
+
+### 助手处理
+
+- `OfficeTextExtractor` 新增纯 QtCore 的 PDF 解析与文字提取实现（`extractPdfText`），不依赖任何第三方库：
+- 文件结构：`%PDF-` 文件头、`startxref` 定位、经典 xref 表与 PDF 1.5+ xref 流（`/W`、`/Index`、`/Prev`、`/XRefStm` 及 PNG/TIFF 预测器）、对象流 `/Type /ObjStm`、间接 `/Length` 解析；`startxref` 损坏时按 `N G obj` 扫描重建 xref 兜底。
+- 流过滤器：`FlateDecode`（zlib 头剥离 + 原始 deflate 回退）、`ASCIIHexDecode`、`ASCII85Decode`、`RunLengthDecode`、`LZWDecode`（EarlyChange）；`inflateRaw` 扩展为支持未知输出大小，并增加 512MB 解压上限保护。
+- 字体与编码：`ToUnicode` CMap（codespacerange/bfchar/bfrange，含数组与递增形式）；简单字体固定 1 字节码，支持 `/Encoding` 名称或 Differences 字形名（`uniXXXX`/`uXXXXX`），未映射回退 cp1252/MacRoman/Standard；Type0 字体 2 字节码并读取 `/DescendantFonts` 的 `/W`、`/DW` 宽度。
+- 内容流：`Tj`/`TJ`/`'`/`"`、`Td`/`TD`/`Tm`/`T*`/`TL`/`Tf`/`q`/`Q`/`BT`/`ET`，Form XObject `/Do` 递归（深度上限 8），跳过 `BI…ID…EI` 内联图像；按真实字体宽度计算前进宽度，按 y 变化换行、按 x 间距补空格。
+- 加密 PDF（`/Encrypt`）返回明确错误 “Encrypted PDF files are not supported.”；纯扫描/图片型 PDF 无文字时提示 “No extractable text found in PDF file…”。
+- `OfficeTextExtractor::isOfficeFile` 增加 `.pdf`，`extract` 增加 PDF 分支；`FileCompareView::loadCompareDocument` 通过 `isOfficeFile` 自动把 PDF 作为只读提取文本参与比较，不回写原 PDF。
+- `OfficeTextExtractor.h` 同步更新类注释，`FileCompareView.cpp` 更新相关注释。
+- 验证方式：本机无 Qt 工具链，未编译；先用 Python 原型（PyMuPDF 生成/对照测试）验证算法，再逐段移植为 C++，对修改后的 C++ 做括号/字符串平衡静态检查，并在本地约 79 个真实 PDF 上抽样测试（中文、表单 XObject、逐字定位、图片型、加密型）。
+
+> **结果**：PDF 文档可作为文本内容参与文件比较（与 Word/Excel/PPT 一致），支持多页文字、压缩/对象流与中文 CMap；不支持加密 PDF，扫描图片型 PDF 会提示无可提取文本。未编译验证。
+
+---
+
 ## 结语
 
-从项目立项到 v1.1.0，DiffScope 从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的比较/合并工具，并完成了正式更名。更名后陆续补齐了增量比较、匹配范围（Both/Only Left/Only Right/All）、同步拷贝后的等号状态、差异块复制、Windows 图标、工具条状态文字省略、临时文本比较（Compare Text）、行内字符级差异高亮、文件与文件夹选择历史下拉、Samba 共享盘覆盖写入修复、MDI 子视图关闭回退、About 对话框重新设计，以及 WinMerge 风格的 Copy and Advance、文件比较视图手动编辑与未保存提示、文件与文件夹拖放比较、Office 文档（docx/docm/xlsx/xlsm/doc/xls/ppt/pptx）文字提取比较、文件比较视图路径栏与双击重开 Compare Files，并将版本号升级至 1.1.0 且改由构建系统自动注入。多数阶段在没有 Qt 工具链的条件下完成静态验证与 Python 模拟，最终由用户在 Qt 6.2+ 环境构建并实测；后续新增改动仍应坚持统一构建与回归测试。
+从项目立项到 v1.1.0，DiffScope 从 61 个文件的基础工程成长为包含文件夹同步方向、差异块高亮、多语言、备份、插件与完整文档的比较/合并工具，并完成了正式更名。更名后陆续补齐了增量比较、匹配范围（Both/Only Left/Only Right/All）、同步拷贝后的等号状态、差异块复制、Windows 图标、工具条状态文字省略、临时文本比较（Compare Text）、行内字符级差异高亮、文件与文件夹选择历史下拉、Samba 共享盘覆盖写入修复、MDI 子视图关闭回退、About 对话框重新设计，以及 WinMerge 风格的 Copy and Advance、文件比较视图手动编辑与未保存提示、文件与文件夹拖放比较、Office 文档（docx/docm/xlsx/xlsm/doc/xls/ppt/pptx）文字提取比较、文件比较视图路径栏与双击重开 Compare Files，并将版本号升级至 1.1.0 且改由构建系统自动注入，并新增 PDF 文档（.pdf）的纯 QtCore 文字提取比较支持。多数阶段在没有 Qt 工具链的条件下完成静态验证与 Python 模拟，最终由用户在 Qt 6.2+ 环境构建并实测；后续新增改动仍应坚持统一构建与回归测试。

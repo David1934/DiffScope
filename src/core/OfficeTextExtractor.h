@@ -6,8 +6,9 @@
 
 namespace qwm {
 
-// 从 Office 文档（.docx/.docm/.xlsx/.xlsm/.pptx 以及旧版二进制 .doc/.xls/.ppt）中提取
-// 纯文字内容用于比较：仅保留正文段落文字 / 单元格文本，不包含格式、样式、图片等。
+// 从 Office 文档（.docx/.docm/.xlsx/.xlsm/.pptx 以及旧版二进制 .doc/.xls/.ppt）和
+// PDF 文档（.pdf）中提取纯文字内容用于比较：仅保留正文段落文字 / 单元格文本 /
+// PDF 页面文字，不包含格式、样式、图片等。
 class OfficeTextExtractor
 {
 public:

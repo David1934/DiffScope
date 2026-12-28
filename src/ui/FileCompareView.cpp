@@ -56,7 +56,7 @@ struct EditSuppressGuard
     bool m_previous;
 };
 
-// 加载用于文本比较的文档：Office 文档（docx/xlsx/pptx 等）仅提取文字内容参与比较；
+// 加载用于文本比较的文档：Office 文档（docx/xlsx/pptx 等）与 PDF 文档仅提取文字内容参与比较；
 // 提取出的文档不视为可回写的原始文件，避免保存时覆盖原文档。
 bool loadCompareDocument(const QString& path, TextDocument* document, bool* extracted,
                          QString* error)
@@ -296,7 +296,7 @@ bool FileCompareView::openFiles(const QString& leftPath, const QString& rightPat
     m_rightDoc = rightDoc;
     m_leftLines = leftDoc.plainLines();
     m_rightLines = rightDoc.plainLines();
-    // Office 文档仅展示提取出的文字内容，不把原文件当作可保存的文本文件。
+    // Office/PDF 文档仅展示提取出的文字内容，不把原文件当作可保存的文本文件。
     m_leftIsFile = !leftExtracted;
     m_rightIsFile = !rightExtracted;
     m_leftModified = false;
@@ -1374,7 +1374,7 @@ void FileCompareView::reloadFromDisk()
     if (isModified())
         return;
 
-    // Office 文档不标记为可回写文件，但重新加载时同样需要重新提取文字内容。
+    // Office/PDF 文档不标记为可回写文件，但重新加载时同样需要重新提取文字内容。
     const bool leftOffice = OfficeTextExtractor::isOfficeFile(m_leftDoc.path());
     const bool rightOffice = OfficeTextExtractor::isOfficeFile(m_rightDoc.path());
     if ((m_leftIsFile || leftOffice) && (m_rightIsFile || rightOffice)) {
