@@ -173,12 +173,6 @@ void FileCompareView::buildUi()
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
         applyLineFilter();
     });
-    connect(m_overview, &OverviewBar::lineClicked, this, [this](int line) {
-        const int blockIndex = blockIndexForDisplayLine(line);
-        if (blockIndex >= 0 && !m_blocks.at(blockIndex).equal)
-            navigateToBlock(blockIndex);
-    });
-
     connect(m_leftPane->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int value) {
                 if (m_syncing)
@@ -195,6 +189,18 @@ void FileCompareView::buildUi()
                 m_leftPane->verticalScrollBar()->setValue(value);
                 m_syncing = false;
             });
+
+    // 滚动或可视区域变化时同步右侧分布条的黄色视口位置条。
+    connect(m_leftPane->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) { updateOverviewViewport(); });
+    connect(m_leftPane->verticalScrollBar(), &QScrollBar::rangeChanged, this,
+            [this](int, int) { updateOverviewViewport(); });
+    connect(m_rightPane->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) { updateOverviewViewport(); });
+    connect(m_rightPane->verticalScrollBar(), &QScrollBar::rangeChanged, this,
+            [this](int, int) { updateOverviewViewport(); });
+    m_leftPane->viewport()->installEventFilter(this);
+    m_rightPane->viewport()->installEventFilter(this);
 
     // 光标移动时更新“当前差异块”（光标不在差异块内则清除高亮）。
     const auto followCursor = [this](DiffPane* pane) {
@@ -235,6 +241,10 @@ bool FileCompareView::eventFilter(QObject* watched, QEvent* event)
         auto* label = static_cast<QLabel*>(watched);
         updatePathLabelElision(label, label == m_leftPathLabel ? m_leftPathText
                                                                : m_rightPathText);
+    } else if (event->type() == QEvent::Resize
+               && ((m_leftPane && watched == m_leftPane->viewport())
+                   || (m_rightPane && watched == m_rightPane->viewport()))) {
+        updateOverviewViewport();
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -461,8 +471,6 @@ void FileCompareView::refresh()
     m_currentDiffIndex = -1;
     updateHighlights();
 
-    const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
-    m_overview->setBlocks(m_displayBlocks, totalLines);
     applyLineFilter();
     updateBookmarks();
 
@@ -630,7 +638,23 @@ void FileCompareView::updateHighlights(bool forceDisplayReset)
     m_blocks = DiffEngine::diffLines(diffInputLines(true), diffInputLines(false), m_options);
     rebuildDisplayModel();
     applyDisplayModel(forceDisplayReset);
+    if (m_overview) {
+        const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
+        m_overview->setBlocks(m_displayBlocks, totalLines);
+    }
+    updateOverviewViewport();
     updateHighlightSelections();
+}
+
+void FileCompareView::updateOverviewViewport()
+{
+    if (!m_overview || !m_leftPane)
+        return;
+    const int total = qMax(1, int(m_leftDisplayLines.size()));
+    const int lineHeight = qMax(1, m_leftPane->fontMetrics().lineSpacing());
+    const int visible = qBound(1, m_leftPane->viewport()->height() / lineHeight, total);
+    const int top = qBound(0, m_leftPane->firstVisibleLine(), qMax(0, total - 1));
+    m_overview->setViewport(top, visible);
 }
 
 void FileCompareView::updateHighlightSelections()
@@ -729,6 +753,8 @@ void FileCompareView::updateHighlightSelections()
 
     m_leftPane->setLineHighlights(leftHighlights);
     m_rightPane->setLineHighlights(rightHighlights);
+    if (m_overview)
+        m_overview->setCurrentBlock(m_currentDiffIndex);
 }
 
 int FileCompareView::blockIndexForDisplayLine(int displayLine) const
@@ -1286,8 +1312,6 @@ void FileCompareView::refreshAfterEdit(bool leftSide)
     const int index = blockIndexForDisplayLine(editedPane->textCursor().blockNumber());
     m_currentDiffIndex = (index >= 0 && !m_blocks.at(index).equal) ? index : -1;
     updateHighlightSelections();
-    const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
-    m_overview->setBlocks(m_displayBlocks, totalLines);
     applyLineFilter();
     updateBookmarks();
 }

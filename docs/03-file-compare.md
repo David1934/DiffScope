@@ -244,7 +244,7 @@ auto spans = SyntaxManager::tokenizeLine(text, m_language, state);
 | 行过滤器 | 顶部 `QLineEdit`；`le:` 前缀按正则，否则按子串；按显示行成对调用 `QTextBlock::setVisible`，filler 行跟随对侧可见性，保持左右对齐 |
 | 替换过滤器 | 比较前对输入行依次应用 `General/ReplaceFilters` 中的正则替换，只影响比较、不改原文 |
 | 书签 | `QSet<int>` 保存真实行号；绘制与跳转时映射到显示行；F2 切换、Ctrl+F2 下一个、Shift+F2 上一个；`DiffPane` 在行号栏绘制标记 |
-| 位置窗格 | `OverviewBar` 使用显示坐标绘制全部差异块分布；点击映射到块并滚动 |
+| 位置窗格 | `OverviewBar` 在文本比较视图最右侧用粗细随差异块大小变化的彩色横线显示每个差异块，当前差异块使用另一种颜色，并用黄色半透明背景条标出当前视口在全文中的位置（高度按可见行数占文件总行数的比例计算）；仅用于显示，不响应鼠标点击 |
 | 外部编辑器 | `Ctrl+E`，把 `ExternalEditor` 中的 `$file` / `$linenum` 替换后启动；Windows 经 `cmd /c` |
 | 自动重载 | `QFileSystemWatcher` 监视两侧文件；外部修改且 `AutoReload` 开启时重新加载 |
 | 比较结果 | 比较完成后由 `showComparisonResult()` 处理：有差异时跳到第一个差异块，无差异时弹出“内容相同”对话框 |

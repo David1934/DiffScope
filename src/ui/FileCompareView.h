@@ -117,6 +117,8 @@ private:
     void rebuildDisplayModel();
     void applyDisplayModel(bool force = false);
     void updateHighlightSelections();
+    // 同步右侧分布条的当前视口位置（顶部显示行与可见行数）。
+    void updateOverviewViewport();
     void applyEdit(bool leftSide);
     // 用户手动编辑：把窗格文本同步回行模型并重新计算差异。
     void onPaneTextChanged(bool leftSide);
