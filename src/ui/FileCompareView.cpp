@@ -29,6 +29,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -456,6 +457,7 @@ QStringList FileCompareView::diffInputLines(bool leftSide) const
 
 void FileCompareView::refresh()
 {
+    ++m_viewAnchorGeneration;
     m_currentDiffIndex = -1;
     updateHighlights();
 
@@ -472,9 +474,21 @@ void FileCompareView::refresh()
         emit statusMessage(tr("%1 ↔ %2: %3 differences")
                                .arg(leftName(), rightName())
                                .arg(count));
-        if (Settings::instance().firstDiffOnOpen())
-            goToFirstDiff();
     }
+}
+
+void FileCompareView::showComparisonResult()
+{
+    // 延后到事件循环：确保视图已显示并完成布局，定位首个差异时的滚动才可靠。
+    QTimer::singleShot(0, this, [this]() {
+        if (diffCount() == 0) {
+            QMessageBox::information(this, tr("Compare Files"),
+                                     tr("%1 ↔ %2: file contents are identical")
+                                         .arg(leftName(), rightName()));
+            return;
+        }
+        goToFirstDiff();
+    });
 }
 
 void FileCompareView::rebuildDisplayModel()
@@ -787,6 +801,7 @@ void FileCompareView::navigateToBlock(int blockIndex)
 {
     if (blockIndex < 0 || blockIndex >= m_blocks.size())
         return;
+    ++m_viewAnchorGeneration;
 
     const DiffBlock& block = m_blocks.at(blockIndex);
     m_currentDiffIndex = blockIndex;
@@ -1040,7 +1055,7 @@ void FileCompareView::onPaneTextChanged(bool leftSide)
         return;
     if (syncEditedSide(leftSide)) {
         emit modifiedChanged(true);
-        refreshAfterEdit();
+        refreshAfterEdit(leftSide);
     }
 }
 
@@ -1130,12 +1145,145 @@ bool FileCompareView::syncEditedSide(bool leftSide)
     return true;
 }
 
-void FileCompareView::refreshAfterEdit()
+void FileCompareView::refreshAfterEdit(bool leftSide)
 {
+    DiffPane* editedPane = leftSide ? m_leftPane : m_rightPane;
+    DiffPane* otherPane = leftSide ? m_rightPane : m_leftPane;
+
+    // 记录编辑后的视图锚点：光标所在真实行、光标相对视口顶部的偏移、另一侧光标真实行。
+    // 重新计算差异并刷新显示模型后据此恢复位置，避免跳回文件开头。
+    const QTextCursor editCursor = editedPane->textCursor();
+    const int cursorRow = editCursor.blockNumber();
+    const int cursorColumn = editCursor.positionInBlock();
+    const int topRow = qMax(0, m_leftPane->firstVisibleLine());
+    const int cursorOffset = cursorRow - topRow;
+
+    const QTextCursor otherCursor = otherPane->textCursor();
+    const int otherCursorRow = otherCursor.blockNumber();
+    const int otherCursorColumn = otherCursor.positionInBlock();
+    const QVector<int>& otherNumbers = leftSide ? m_rightDisplayNumbers
+                                                : m_leftDisplayNumbers;
+    const int otherReal = (otherCursorRow >= 0 && otherCursorRow < otherNumbers.size())
+                              ? otherNumbers.at(otherCursorRow)
+                              : -1;
+
+    // 编辑侧真实行号需按“旧显示模型 → 编辑后的窗格文本”重新映射：
+    // 公共前缀/后缀保持不变，中间编辑区内的行才是新的真实行（占位空行除外）。
+    const QStringList& oldDisplay = leftSide ? m_shownLeftDisplay : m_shownRightDisplay;
+    const QVector<int>& oldNumbers = leftSide ? m_shownLeftNumbers : m_shownRightNumbers;
+    const QStringList newDisplay = editedPane->textLines();
+    const QStringList& editedLines = leftSide ? m_leftLines : m_rightLines;
+    const int oldCount = int(oldDisplay.size());
+    const int newCount = int(newDisplay.size());
+    int prefix = 0;
+    while (prefix < oldCount && prefix < newCount
+           && oldDisplay.at(prefix) == newDisplay.at(prefix)) {
+        ++prefix;
+    }
+    int suffix = 0;
+    while (suffix < oldCount - prefix && suffix < newCount - prefix
+           && oldDisplay.at(oldCount - 1 - suffix) == newDisplay.at(newCount - 1 - suffix)) {
+        ++suffix;
+    }
+    int prefixReal = 0;
+    for (int i = 0; i < prefix && i < oldNumbers.size(); ++i) {
+        if (oldNumbers.at(i) >= 0)
+            ++prefixReal;
+    }
+    int suffixReal = 0;
+    for (int i = oldCount - suffix; i < oldCount; ++i) {
+        if (i >= 0 && i < oldNumbers.size() && oldNumbers.at(i) >= 0)
+            ++suffixReal;
+    }
+    const int oldMiddle = oldCount - prefix - suffix;
+    const int newMiddle = newCount - prefix - suffix;
+    const int middleReal = qMax(0, int(editedLines.size()) - prefixReal - suffixReal);
+
+    const auto isSkippedMiddleRow = [&](int row) {
+        return oldMiddle == newMiddle && row >= 0 && row < oldNumbers.size()
+               && oldNumbers.at(row) < 0 && row < newDisplay.size()
+               && newDisplay.at(row).isEmpty();
+    };
+    const auto editedRowToReal = [&](int row) -> int {
+        if (row < 0 || row >= newCount)
+            return -1;
+        if (row < prefix)
+            return row < oldNumbers.size() ? oldNumbers.at(row) : -1;
+        if (row < prefix + newMiddle) {
+            if (isSkippedMiddleRow(row))
+                return -1;
+            int real = prefixReal;
+            for (int r = prefix; r < row; ++r) {
+                if (!isSkippedMiddleRow(r))
+                    ++real;
+            }
+            return real < editedLines.size() ? real : -1;
+        }
+        const int oldRow = (oldCount - suffix) + (row - prefix - newMiddle);
+        if (oldRow < 0 || oldRow >= oldNumbers.size() || oldNumbers.at(oldRow) < 0)
+            return -1;
+        int real = prefixReal + middleReal;
+        for (int r = oldCount - suffix; r < oldRow; ++r) {
+            if (r >= 0 && r < oldNumbers.size() && oldNumbers.at(r) >= 0)
+                ++real;
+        }
+        return real < editedLines.size() ? real : -1;
+    };
+
+    const int cursorReal = editedRowToReal(cursorRow);
+
     updateHighlights();
-    // 差异块已重新计算，按当前光标行重新定位“当前差异块”。
-    const int line = m_leftPane->textCursor().blockNumber();
-    const int index = blockIndexForDisplayLine(line);
+
+    // 用重新映射后的显示行号恢复光标与滚动位置。
+    const QVector<int>& editedNumbers = leftSide ? m_leftDisplayNumbers
+                                                 : m_rightDisplayNumbers;
+    const QVector<int>& mappedOtherNumbers = leftSide ? m_rightDisplayNumbers
+                                                      : m_leftDisplayNumbers;
+    const auto rowForReal = [](const QVector<int>& numbers, int real, int fallback) {
+        if (real >= 0) {
+            const int found = int(numbers.indexOf(real));
+            if (found >= 0)
+                return found;
+        }
+        return qBound(0, fallback, qMax(0, int(numbers.size()) - 1));
+    };
+    const int newCursorRow = rowForReal(editedNumbers, cursorReal, cursorRow);
+    const int newOtherRow = rowForReal(mappedOtherNumbers, otherReal, otherCursorRow);
+    const int rows = qMax(int(m_leftDisplayLines.size()), int(m_rightDisplayLines.size()));
+    const int newTopRow = qBound(0, newCursorRow - cursorOffset, qMax(0, rows - 1));
+
+    const auto placeCursor = [](DiffPane* pane, int row, int column) {
+        const int blocks = pane->document()->blockCount();
+        const QTextBlock block =
+            pane->document()->findBlockByNumber(qBound(0, row, qMax(0, blocks - 1)));
+        if (!block.isValid())
+            return;
+        QTextCursor cursor(block);
+        cursor.setPosition(block.position()
+                           + qBound(0, column, qMax(0, block.length() - 1)));
+        pane->setTextCursor(cursor);
+    };
+
+    m_syncing = true;
+    placeCursor(editedPane, newCursorRow, cursorColumn);
+    placeCursor(otherPane, newOtherRow, otherCursorColumn);
+    m_leftPane->scrollToLine(newTopRow);
+    m_rightPane->scrollToLine(newTopRow);
+    m_syncing = false;
+
+    // setPlainText 之后文档布局可能尚未完成，下一轮事件循环再校正一次滚动位置。
+    const int generation = ++m_viewAnchorGeneration;
+    QTimer::singleShot(0, this, [this, generation, newTopRow]() {
+        if (generation != m_viewAnchorGeneration)
+            return;
+        m_syncing = true;
+        m_leftPane->scrollToLine(newTopRow);
+        m_rightPane->scrollToLine(newTopRow);
+        m_syncing = false;
+    });
+
+    // 差异块已重新计算，按编辑侧光标行重新定位“当前差异块”。
+    const int index = blockIndexForDisplayLine(editedPane->textCursor().blockNumber());
     m_currentDiffIndex = (index >= 0 && !m_blocks.at(index).equal) ? index : -1;
     updateHighlightSelections();
     const int totalLines = qMax(1, int(m_leftDisplayLines.size()));
@@ -1146,6 +1294,7 @@ void FileCompareView::refreshAfterEdit()
 
 void FileCompareView::applyEdit(bool leftSide)
 {
+    ++m_viewAnchorGeneration;
     if (leftSide) {
         m_leftDoc.setPlainLines(m_leftLines);
         m_leftDoc.setModified(true);

@@ -41,7 +41,6 @@ private:
 
     QCheckBox* m_singleInstance = nullptr;
     QCheckBox* m_confirmExit = nullptr;
-    QCheckBox* m_firstDiffOnOpen = nullptr;
     QCheckBox* m_autoReload = nullptr;
     QCheckBox* m_preserveTimestamps = nullptr;
     QCheckBox* m_deleteToTrash = nullptr;

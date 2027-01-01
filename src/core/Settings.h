@@ -102,8 +102,6 @@ public:
 
     bool autoReload() const;
     void setAutoReload(bool value);
-    bool firstDiffOnOpen() const;
-    void setFirstDiffOnOpen(bool value);
     bool preserveTimestamps() const;
     void setPreserveTimestamps(bool value);
     bool deleteToTrash() const;

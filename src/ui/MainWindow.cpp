@@ -684,6 +684,7 @@ void MainWindow::openTextCompare()
     connectView(view);
     addView(view, tr("Text Compare"));
     updatePathLabels(tr("(Text)"), tr("(Text)"));
+    view->showComparisonResult();
 }
 
 bool MainWindow::openFileCompare(const QString& leftPath, const QString& rightPath)
@@ -711,8 +712,10 @@ bool MainWindow::openFileCompare(const QString& leftPath, const QString& rightPa
     addView(view, view->leftName() + QStringLiteral(" ↔ ") + view->rightName());
     updatePathLabels(leftPath.isEmpty() ? tr("(Empty)") : leftPath,
                      rightPath.isEmpty() ? tr("(Empty)") : rightPath);
-    if (!leftPath.isEmpty() && !rightPath.isEmpty())
+    if (!leftPath.isEmpty() && !rightPath.isEmpty()) {
         rememberPair(leftPath, rightPath);
+        view->showComparisonResult();
+    }
     return true;
 }
 
@@ -1397,6 +1400,7 @@ void MainWindow::compareWebpages()
     view->setDiffOptions(Settings::instance().diffOptions());
     view->setTexts(leftText, rightText, leftUrl, rightUrl);
     addView(view, tr("Webpage comparison"));
+    view->showComparisonResult();
     showStatus(tr("Compared HTML source of %1 and %2").arg(leftUrl, rightUrl));
 }
 

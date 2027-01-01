@@ -247,7 +247,8 @@ auto spans = SyntaxManager::tokenizeLine(text, m_language, state);
 | 位置窗格 | `OverviewBar` 使用显示坐标绘制全部差异块分布；点击映射到块并滚动 |
 | 外部编辑器 | `Ctrl+E`，把 `ExternalEditor` 中的 `$file` / `$linenum` 替换后启动；Windows 经 `cmd /c` |
 | 自动重载 | `QFileSystemWatcher` 监视两侧文件；外部修改且 `AutoReload` 开启时重新加载 |
-| 首差异 | `FirstDiffOnOpen` 开启时 `refresh()` 结束自动跳到第一个差异块 |
+| 比较结果 | 比较完成后由 `showComparisonResult()` 处理：有差异时跳到第一个差异块，无差异时弹出“内容相同”对话框 |
+| 编辑后定位 | 手动编辑触发 `refreshAfterEdit(leftSide)`：按编辑侧真实行号重新映射光标与顶部行，保持当前比较位置不跳回文件开头 |
 
 ## 5. 边界与约定
 

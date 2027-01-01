@@ -57,6 +57,9 @@ public:
     void setDiffOptions(const DiffEngine::Options& options);
     DiffEngine::Options diffOptions() const { return m_options; }
     void refresh();
+    // 首次比较完成后（视图已加入主窗口并显示）调用：
+    // 有差异时定位到第一个差异块，无差异时弹出内容相同的提示对话框。
+    void showComparisonResult();
     void applyEditorOptionsFromSettings();
 
     // 行过滤器（le: 前缀表示正则，其余按子串匹配）。
@@ -118,7 +121,7 @@ private:
     // 用户手动编辑：把窗格文本同步回行模型并重新计算差异。
     void onPaneTextChanged(bool leftSide);
     bool syncEditedSide(bool leftSide);
-    void refreshAfterEdit();
+    void refreshAfterEdit(bool leftSide);
     // 整块复制：把当前差异块从一侧复制到另一侧（leftToRight 决定方向），
     // 返回被复制块在源文档中的结束行号；没有可复制的差异时返回 -1。
     int copyDiffBlock(bool leftToRight);
@@ -181,6 +184,8 @@ private:
     bool m_syncing = false;
     // 程序化加载/刷新期间为 true：抑制窗格 textChanged 被误判为用户编辑。
     bool m_editSuppressed = false;
+    // 延迟滚动校正的代数标记：新的导航/刷新会作废尚未执行的回调。
+    int m_viewAnchorGeneration = 0;
 
     QSet<int> m_bookmarks;
     QString m_lastSearch;

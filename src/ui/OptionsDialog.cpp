@@ -65,15 +65,12 @@ void OptionsDialog::buildUi()
     m_singleInstance = makeCheck(tr("Allow only one instance (forward new command lines to the running instance)"),
                                  startupGroup);
     m_confirmExit = makeCheck(tr("Confirm on exit"), startupGroup);
-    m_firstDiffOnOpen = makeCheck(tr("Scroll to the first difference when a comparison opens"),
-                                  startupGroup);
     m_autoReload = makeCheck(tr("Reload files automatically when they change on disk"),
                              startupGroup);
     m_preserveTimestamps = makeCheck(tr("Preserve file timestamps when saving"), startupGroup);
     m_deleteToTrash = makeCheck(tr("Move deleted files to the recycle bin"), startupGroup);
     startupLayout->addWidget(m_singleInstance);
     startupLayout->addWidget(m_confirmExit);
-    startupLayout->addWidget(m_firstDiffOnOpen);
     startupLayout->addWidget(m_autoReload);
     startupLayout->addWidget(m_preserveTimestamps);
     startupLayout->addWidget(m_deleteToTrash);
@@ -457,7 +454,6 @@ void OptionsDialog::loadFromSettings()
 
     m_singleInstance->setChecked(settings.singleInstance());
     m_confirmExit->setChecked(settings.confirmExit());
-    m_firstDiffOnOpen->setChecked(settings.firstDiffOnOpen());
     m_autoReload->setChecked(settings.autoReload());
     m_preserveTimestamps->setChecked(settings.preserveTimestamps());
     m_deleteToTrash->setChecked(settings.deleteToTrash());
@@ -567,7 +563,6 @@ void OptionsDialog::saveToSettings()
                       m_singleInstance->isChecked());
     settings.setValue(QStringLiteral("General/ConfirmExit"),
                       m_confirmExit->isChecked());
-    settings.setFirstDiffOnOpen(m_firstDiffOnOpen->isChecked());
     settings.setAutoReload(m_autoReload->isChecked());
     settings.setPreserveTimestamps(m_preserveTimestamps->isChecked());
     settings.setDeleteToTrash(m_deleteToTrash->isChecked());

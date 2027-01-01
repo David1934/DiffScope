@@ -534,16 +534,6 @@ void Settings::setAutoReload(bool value)
     settings()->setValue(key(QStringLiteral("General"), QStringLiteral("AutoReload")), value);
 }
 
-bool Settings::firstDiffOnOpen() const
-{
-    return settings()->value(key(QStringLiteral("General"), QStringLiteral("FirstDiffOnOpen")), false).toBool();
-}
-
-void Settings::setFirstDiffOnOpen(bool value)
-{
-    settings()->setValue(key(QStringLiteral("General"), QStringLiteral("FirstDiffOnOpen")), value);
-}
-
 bool Settings::preserveTimestamps() const
 {
     return settings()->value(key(QStringLiteral("General"), QStringLiteral("PreserveTimestamps")), false).toBool();

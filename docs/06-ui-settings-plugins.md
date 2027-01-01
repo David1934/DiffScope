@@ -154,7 +154,7 @@
 | General | `IgnoreCase` / `Whitespace` / `IgnoreBlankLines` / `IgnoreEol` / `WordLevel` / `CharLevel` / `MaxEditDistance` / `TimeBudgetMs` | 映射到 `DiffEngine::Options` |
 | General | `IgnoreNumbers` / `IgnoreComments` / `CommentStyle` / `IgnoreMissingEol` / `IgnoreCodepage` / `Algorithm` / `DetectMovedBlocks` | 比较算法与忽略规则 |
 | General | `SingleInstance` / `ConfirmExit` / `BackupFiles` / `CloseWithEsc` / `PluginDirectory` | 应用行为 |
-| General | `FirstDiffOnOpen` / `AutoReload` / `PreserveTimestamps` / `EscPolicy` | 行为细项 |
+| General | `AutoReload` / `PreserveTimestamps` / `EscPolicy` | 行为细项 |
 | System | `ExternalEditor` / `DeleteToTrash` | 外部编辑器与删除策略 |
 | Compare | `ReplaceFilters` | 比较前应用的替换正则 |
 | General | `Language` | `en` / `zh_CN` / `zh_TW`，默认 `en` |
