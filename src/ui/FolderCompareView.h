@@ -12,12 +12,15 @@
 #include <QVector>
 
 class QComboBox;
+class QEvent;
 class QProgressBar;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QAction;
 class QTimer;
+class QHideEvent;
 class QResizeEvent;
+class QShowEvent;
 template <typename T> class QFutureWatcher;
 
 namespace qwm {
@@ -88,6 +91,13 @@ public:
     // 是否显示内容相同的文件（与 View → Show Same Files 同步）。
     void setShowSameFiles(bool show);
 
+protected:
+    // 切换标签（如双击打开文件比较视图）时保存并恢复当前高亮行与滚动位置。
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    // 用户主动操作树控件（点击/按键/滚轮）后结束高亮恢复期。
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 signals:
     void statusMessage(const QString& message);
     void openRequested(const QString& leftPath, const QString& rightPath);
@@ -116,6 +126,9 @@ private:
     void applyResultFilter();
     QTreeWidgetItem* ensureDirectoryChain(const QString& relativePath);
     const FolderCompareItem* currentItem() const;
+    // 按相对路径查找树节点并恢复高亮行与滚动位置。
+    QTreeWidgetItem* findItemByRelativePath(const QString& relativePath) const;
+    bool restoreSelectionNow();
 
     // 同步方向列（仅双目录模式）。
     SyncDirection defaultSyncDirection(const FolderCompareItem& item) const;
@@ -156,6 +169,12 @@ private:
     QHash<QString, SyncDirection> m_syncOverrides;
     // 本轮比较中已通过同步拷贝变为一致的条目（仅运行期有效，重新比较即清空）。
     QSet<QString> m_syncedPaths;
+    // 切换标签前记录的高亮行与滚动位置，返回本视图时恢复。
+    QString m_savedSelectionPath;
+    int m_savedScrollValue = -1;
+    bool m_restoringSelection = false;
+    // 返回本视图后、用户主动操作前为 true：期间当前项被改到别的行都会还原。
+    bool m_pendingRestore = false;
 };
 
 } // namespace qwm

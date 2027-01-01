@@ -10,13 +10,16 @@
 #include <QColor>
 #include <QComboBox>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QIcon>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -26,6 +29,8 @@
 #include <QPolygonF>
 #include <QProgressBar>
 #include <QResizeEvent>
+#include <QScrollBar>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QThreadPool>
@@ -384,8 +389,30 @@ void FolderCompareView::buildUi()
             [this](int index) { setResultFilter(index); });
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
             &FolderCompareView::onDoubleClicked);
+    connect(m_tree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
+                if (m_restoringSelection || !isVisible() || !current)
+                    return;
+                const int index = current->data(0, Qt::UserRole).toInt();
+                if (index < 0 || index >= m_items.size())
+                    return;
+                const QString path = m_items.at(index).relativePath;
+                if (m_pendingRestore && path != m_savedSelectionPath) {
+                    // 视图刚恢复显示时，Qt 激活/焦点恢复可能把当前项改到别的行；
+                    // 在用户主动操作树之前，一律还原回切换前的高亮行。
+                    QTimer::singleShot(0, this, [this]() {
+                        if (isVisible() && m_pendingRestore)
+                            restoreSelectionNow();
+                    });
+                    return;
+                }
+                m_savedSelectionPath = path;
+            });
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this,
             &FolderCompareView::onContextMenu);
+    // 监听用户对树控件的主动操作（鼠标按下、按键、滚轮）。
+    m_tree->installEventFilter(this);
+    m_tree->viewport()->installEventFilter(this);
 
     m_spinTimer = new QTimer(this);
     m_spinTimer->setInterval(80);
@@ -845,7 +872,105 @@ void FolderCompareView::onDoubleClicked(QTreeWidgetItem* item, int column)
         item->setExpanded(!item->isExpanded());
         return;
     }
+    // 打开文件比较前记录当前高亮行与滚动位置，关闭后返回本视图时恢复。
+    m_savedSelectionPath = entry.relativePath;
+    m_savedScrollValue = m_tree->verticalScrollBar()->value();
+    m_pendingRestore = false;
     emit openRequested(entry.leftPath, entry.rightPath);
+}
+
+QTreeWidgetItem* FolderCompareView::findItemByRelativePath(const QString& relativePath) const
+{
+    if (!m_tree || relativePath.isEmpty())
+        return nullptr;
+    for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        QTreeWidgetItem* node = *it;
+        const int index = node->data(0, Qt::UserRole).toInt();
+        if (index >= 0 && index < m_items.size()
+            && m_items.at(index).relativePath == relativePath)
+            return node;
+    }
+    return nullptr;
+}
+
+bool FolderCompareView::restoreSelectionNow()
+{
+    if (!m_tree || m_savedSelectionPath.isEmpty())
+        return false;
+    QTreeWidgetItem* target = findItemByRelativePath(m_savedSelectionPath);
+    if (!target || target->isHidden())
+        return false;
+    for (QTreeWidgetItem* parent = target->parent(); parent; parent = parent->parent()) {
+        if (parent->isHidden())
+            return false;
+        parent->setExpanded(true);
+    }
+    m_restoringSelection = true;
+    bool restored = false;
+    if (QItemSelectionModel* selection = m_tree->selectionModel()) {
+        const QModelIndex index = m_tree->indexFromItem(target);
+        if (index.isValid()) {
+            selection->setCurrentIndex(
+                index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            restored = true;
+        }
+    }
+    if (!restored)
+        m_tree->setCurrentItem(target);
+    if (m_savedScrollValue >= 0) {
+        if (QScrollBar* scrollBar = m_tree->verticalScrollBar())
+            scrollBar->setValue(qMin(m_savedScrollValue, scrollBar->maximum()));
+    }
+    m_restoringSelection = false;
+    return true;
+}
+
+void FolderCompareView::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (m_savedSelectionPath.isEmpty())
+        return;
+    // 标签切回时 Qt 可能在激活/焦点恢复过程中重置当前项：
+    // 先同步恢复一次，再在下一轮事件循环（布局与滚动条范围就绪后）校正一次，
+    // 并保持恢复期标记，直到用户主动操作树控件前都以此高亮行为准。
+    m_pendingRestore = true;
+    restoreSelectionNow();
+    QTimer::singleShot(0, this, [this]() {
+        if (!isVisible() || !m_pendingRestore)
+            return;
+        restoreSelectionNow();
+    });
+}
+
+void FolderCompareView::hideEvent(QHideEvent* event)
+{
+    // 切换到其他标签（例如打开文件比较视图）前保存当前高亮行与滚动位置，
+    // 避免返回时高亮跳到别的行。
+    m_pendingRestore = false;
+    if (!m_restoringSelection) {
+        if (const FolderCompareItem* item = currentItem())
+            m_savedSelectionPath = item->relativePath;
+        if (m_tree && m_tree->verticalScrollBar())
+            m_savedScrollValue = m_tree->verticalScrollBar()->value();
+    }
+    QWidget::hideEvent(event);
+}
+
+bool FolderCompareView::eventFilter(QObject* watched, QEvent* event)
+{
+    if (m_tree && (watched == m_tree || watched == m_tree->viewport())) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::KeyPress:
+        case QEvent::Wheel:
+            // 用户开始主动操作高亮行：结束恢复期，后续以用户的新选择为准。
+            m_pendingRestore = false;
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void FolderCompareView::onContextMenu(const QPoint& pos)
